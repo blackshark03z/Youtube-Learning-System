@@ -1,0 +1,7 @@
+{
+  "early_min_views": 20,
+  "package_min_impressions": 1000,
+  "opening_min_views": 100,
+  "content_min_views": 250,
+  "final_min_views": 500
+}

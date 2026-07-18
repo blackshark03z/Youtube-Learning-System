@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "normalized_video_metrics", "type": "object", "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "normalized_metrics_id", "snapshot_id", "video_id", "channel_id", "captured_at", "observed_metrics", "derived_metrics", "missing_fields", "approximate_fields", "provenance", "source_extra_fields"],
+  "properties": {
+    "schema_name": {"const": "normalized_video_metrics"}, "schema_version": {"const": "1.0.0"},
+    "normalized_metrics_id": {"type": "string"}, "snapshot_id": {"type": "string"}, "video_id": {"type": "string"}, "channel_id": {"type": "string"}, "captured_at": {"type": "string", "format": "date-time"},
+    "observed_metrics": {"type": "object", "additionalProperties": true},
+    "derived_metrics": {"type": "object", "additionalProperties": false, "required": ["ctr_calculated", "views_per_impression", "views_per_hour", "average_view_duration_seconds_calculated", "average_percentage_viewed_calculated", "retention_checkpoints", "retention_drops", "traffic_source_shares", "device_shares", "country_shares", "subscriber_shares", "snapshot_deltas", "validation_warnings"], "properties": {
+      "ctr_calculated": {"type": ["number", "null"]}, "views_per_impression": {"type": ["number", "null"]}, "views_per_hour": {"type": ["number", "null"]},
+      "average_view_duration_seconds_calculated": {"type": ["number", "null"]}, "average_percentage_viewed_calculated": {"type": ["number", "null"]},
+      "retention_checkpoints": {"type": "object", "additionalProperties": {"type": "number"}}, "retention_drops": {"type": "object", "additionalProperties": {"type": "number"}},
+      "traffic_source_shares": {"type": "object", "additionalProperties": {"type": "number"}}, "device_shares": {"type": "object", "additionalProperties": {"type": "number"}}, "country_shares": {"type": "object", "additionalProperties": {"type": "number"}}, "subscriber_shares": {"type": "object", "additionalProperties": {"type": "number"}}, "snapshot_deltas": {"type": "object", "additionalProperties": {"type": "number"}}, "validation_warnings": {"type": "array", "items": {"type": "string"}}
+    }},
+    "missing_fields": {"type": "array", "items": {"type": "string"}}, "approximate_fields": {"type": "array", "items": {"type": "string"}},
+    "provenance": {"type": "array", "items": {"type": "object", "additionalProperties": true}}, "source_extra_fields": {"type": "object", "additionalProperties": true}
+  }
+}

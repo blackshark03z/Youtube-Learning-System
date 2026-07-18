@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "learning_proposal", "type": "object", "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "learning_id", "scope", "channel_id", "portfolio_id", "statement", "evidence_summary", "confidence", "source_video_ids", "source_experiment_ids", "applicability", "contradicting_evidence", "status", "operator_reason", "created_at"],
+  "properties": {
+    "schema_name": {"const": "learning_proposal"}, "schema_version": {"const": "1.0.0"}, "learning_id": {"type": "string"}, "scope": {"enum": ["CHANNEL", "PORTFOLIO"]},
+    "channel_id": {"type": ["string", "null"]}, "portfolio_id": {"type": "string"}, "statement": {"type": "string", "minLength": 1}, "evidence_summary": {"type": "string", "minLength": 1},
+    "confidence": {"enum": ["LOW", "MEDIUM", "HIGH"]}, "source_video_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}, "source_experiment_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "applicability": {"type": "string", "minLength": 1}, "contradicting_evidence": {"type": "array", "items": {"type": "string"}}, "status": {"enum": ["PROPOSED", "REJECTED", "SUPERSEDED"]},
+    "operator_reason": {"type": ["string", "null"]}, "created_at": {"type": "string", "format": "date-time"}
+  }
+}

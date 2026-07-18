@@ -1,0 +1,2 @@
+snapshot_id,video_id,channel_id,captured_at,window_label,impressions,views,unique_viewers,ctr,upload_timestamp,retention_checkpoints,traffic_sources,device_types,countries,subscriber_views,non_subscriber_views,approximate_fields,missing_fields,provenance,source_type
+csv_snapshot_001,video_csv_001,channel_csv_001,2026-07-18T00:00:00Z,T24H,1000,100,90,5.0,2026-07-17T00:00:00Z,"{""0"":100,""30"":65}","{""browse"":70,""search"":30}","{""mobile"":80,""desktop"":20}","{""US"":60,""GB"":40}",20,80,[],[],"[{""source"":""fixture CSV""}]",CSV_FIXTURE

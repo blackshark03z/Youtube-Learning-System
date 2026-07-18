@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "approved_learning", "type": "object", "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "learning_id", "scope", "channel_id", "portfolio_id", "statement", "evidence_summary", "confidence", "source_video_ids", "source_experiment_ids", "applicability", "contradicting_evidence", "status", "operator_decision", "operator_reason", "created_at", "approved_at", "strong_rationale"],
+  "properties": {
+    "schema_name": {"const": "approved_learning"}, "schema_version": {"const": "1.0.0"}, "learning_id": {"type": "string"}, "scope": {"enum": ["CHANNEL", "PORTFOLIO"]}, "channel_id": {"type": ["string", "null"]}, "portfolio_id": {"type": "string"},
+    "statement": {"type": "string"}, "evidence_summary": {"type": "string"}, "confidence": {"enum": ["LOW", "MEDIUM", "HIGH"]}, "source_video_ids": {"type": "array", "items": {"type": "string"}}, "source_experiment_ids": {"type": "array", "items": {"type": "string"}},
+    "applicability": {"type": "string"}, "contradicting_evidence": {"type": "array", "items": {"type": "string"}}, "status": {"const": "APPROVED"}, "operator_decision": {"const": "APPROVED"}, "operator_reason": {"type": "string", "minLength": 1},
+    "created_at": {"type": "string", "format": "date-time"}, "approved_at": {"type": "string", "format": "date-time"}, "strong_rationale": {"type": ["string", "null"]}
+  }
+}

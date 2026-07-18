@@ -1,0 +1,19 @@
+{
+  "portfolio_id": "mist_of_ages_portfolio",
+  "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+  "youtube_video_id": "MIST_OF_AGES_CAESAR_VIDEO_ID_NOT_PROVIDED",
+  "content_project_id": "mist_of_ages_caesar_rebellion_project",
+  "topic_candidate_id": "mist_of_ages_caesar_rebellion_topic",
+  "package_id": "mist_of_ages_caesar_rebellion_package",
+  "package_version": "1.0.0",
+  "workflow_version": "research-system/0.5.1",
+  "domain_profile": "history_long_form",
+  "title_used": "Why Caesar Chose Rebellion Over Surrender",
+  "thumbnail_package_version": "1.0.0",
+  "publishing_package_path": "publishing_package.md",
+  "topic_premise": "Explain why Caesar chose rebellion at the Rubicon rather than political surrender.",
+  "research_context": {
+    "demand_anchor": "Caesar crossing the Rubicon",
+    "identity_note": "Actual YouTube video and channel IDs were not present in supplied evidence; explicit operator-required sentinels are used."
+  }
+}

@@ -1,0 +1,222 @@
+{
+  "approved_learnings": [
+    "learning:0dfcb086da14274ea1a3"
+  ],
+  "approximate_fields": [
+    "impressions",
+    "views",
+    "unique_viewers",
+    "ctr"
+  ],
+  "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+  "content_project_id": "mist_of_ages_caesar_rebellion_project",
+  "created_at": "2026-07-18T00:00:00Z",
+  "data_sufficiency": {
+    "classification": "SUFFICIENT_FOR_PACKAGE",
+    "missing_evidence": [
+      "youtube_video_id",
+      "youtube_channel_id",
+      "upload_timestamp",
+      "watch_time_minutes",
+      "average_view_duration_seconds",
+      "average_percentage_viewed",
+      "retention_checkpoints",
+      "traffic_sources",
+      "device_types",
+      "countries",
+      "subscriber_views",
+      "non_subscriber_views"
+    ],
+    "reasons": [
+      "impressions and Studio CTR available"
+    ],
+    "rules_applied": {
+      "content_min_views": 250,
+      "early_min_views": 20,
+      "final_min_views": 500,
+      "opening_min_views": 100,
+      "package_min_impressions": 1000
+    },
+    "schema_name": "data_sufficiency_result",
+    "schema_version": "1.0.0",
+    "snapshot_id": "mist_caesar_manual_snapshot_001",
+    "sufficiency_id": "sufficiency:d4d90894a05e934a3d6e"
+  },
+  "derived_metrics": {
+    "average_percentage_viewed_calculated": null,
+    "average_view_duration_seconds_calculated": null,
+    "country_shares": {},
+    "ctr_calculated": 1.705882,
+    "device_shares": {},
+    "retention_checkpoints": {},
+    "retention_drops": {},
+    "snapshot_deltas": {},
+    "subscriber_shares": {},
+    "traffic_source_shares": {},
+    "validation_warnings": [
+      "SUPPLIED_CTR_DIFFERS_FROM_VIEWS_PER_IMPRESSION"
+    ],
+    "views_per_hour": null,
+    "views_per_impression": 0.01705882
+  },
+  "diagnosis_proposal": {
+    "alternative_explanations": [
+      "Traffic-source audience mismatch.",
+      "Topic demand or channel-state limitation."
+    ],
+    "category": "PACKAGE_PROBLEM",
+    "confidence": "MEDIUM",
+    "contradicting_evidence": [
+      "No restriction or technical issue is reported."
+    ],
+    "diagnosis_id": "diagnosis:1ecacb660c74e8e747c8",
+    "missing_evidence": [
+      "youtube_video_id",
+      "youtube_channel_id",
+      "upload_timestamp",
+      "watch_time_minutes",
+      "average_view_duration_seconds",
+      "average_percentage_viewed",
+      "retention_checkpoints",
+      "traffic_sources",
+      "device_types",
+      "countries",
+      "subscriber_views",
+      "non_subscriber_views",
+      "larger sample or later snapshot"
+    ],
+    "operator_status": "PROPOSED",
+    "recommended_next_test": "Run one controlled next test that changes only the diagnosed surface and collect the next comparable snapshot.",
+    "schema_name": "diagnosis_proposal",
+    "schema_version": "1.0.0",
+    "source": "DETERMINISTIC_RULES",
+    "supporting_evidence": [
+      "Supplied Studio CTR 1.20% is below the configured channel review level."
+    ]
+  },
+  "domain_profile": "history_long_form",
+  "experiment_id": "experiment:ed97b06fd8505827674e",
+  "learning_proposals": [
+    {
+      "applicability": "Avoid exact repetition; run a controlled channel-specific test.",
+      "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+      "confidence": "MEDIUM",
+      "contradicting_evidence": [
+        "No restriction or technical issue is reported."
+      ],
+      "created_at": "2026-07-18T00:00:00Z",
+      "evidence_summary": "Supplied Studio CTR 1.20% is below the configured channel review level.",
+      "learning_id": "learning:0dfcb086da14274ea1a3",
+      "operator_reason": null,
+      "portfolio_id": "mist_of_ages_portfolio",
+      "schema_name": "learning_proposal",
+      "schema_version": "1.0.0",
+      "scope": "CHANNEL",
+      "source_experiment_ids": [
+        "experiment:ed97b06fd8505827674e"
+      ],
+      "source_video_ids": [
+        "MIST_OF_AGES_CAESAR_VIDEO_ID_NOT_PROVIDED"
+      ],
+      "statement": "Avoid repeating the current package abstraction without a controlled demand-anchor test.",
+      "status": "SUPERSEDED"
+    }
+  ],
+  "missing_fields": [
+    "youtube_video_id",
+    "youtube_channel_id",
+    "upload_timestamp",
+    "watch_time_minutes",
+    "average_view_duration_seconds",
+    "average_percentage_viewed",
+    "retention_checkpoints",
+    "traffic_sources",
+    "device_types",
+    "countries",
+    "subscriber_views",
+    "non_subscriber_views"
+  ],
+  "next_research_brief_manifest": {
+    "approved_channel_learning_ids": [
+      "learning:0dfcb086da14274ea1a3"
+    ],
+    "approved_portfolio_learning_ids": [],
+    "avoid_guidance": [
+      "Avoid repeating the current package abstraction without a controlled demand-anchor test."
+    ],
+    "brief_id": "brief:a33ca2da7dd713a06115",
+    "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+    "created_at": "2026-07-18T01:00:00Z",
+    "domain_profile": "history_long_form",
+    "evidence_still_needed": [
+      "youtube_video_id",
+      "youtube_channel_id",
+      "upload_timestamp",
+      "watch_time_minutes",
+      "average_view_duration_seconds",
+      "average_percentage_viewed",
+      "retention_checkpoints",
+      "traffic_sources",
+      "device_types",
+      "countries",
+      "subscriber_views",
+      "non_subscriber_views",
+      "larger sample or later snapshot"
+    ],
+    "experiment_id": "experiment:ed97b06fd8505827674e",
+    "market_topic_constraints": [
+      "Do not auto-select PRODUCE; return evidence for operator decision."
+    ],
+    "next_hypothesis": "Run one controlled next test that changes only the diagnosed surface and collect the next comparable snapshot.",
+    "opening_constraints": [],
+    "package_constraints": [
+      "Avoid repeating the current package abstraction without a controlled demand-anchor test."
+    ],
+    "portfolio_id": "mist_of_ages_portfolio",
+    "previous_experiment_summary": "PACKAGE_PROBLEM at MEDIUM confidence from 1 snapshot(s).",
+    "repeat_guidance": [],
+    "research_questions": [
+      "Traffic-source audience mismatch.",
+      "Topic demand or channel-state limitation."
+    ],
+    "schema_name": "next_research_brief_manifest",
+    "schema_version": "1.0.0"
+  },
+  "next_test": "Run one controlled next test that changes only the diagnosed surface and collect the next comparable snapshot.",
+  "observed_metrics": {
+    "ctr": 1.2,
+    "impressions": 1700,
+    "restrictions": [],
+    "technical_issues": [],
+    "unique_viewers": 26,
+    "views": 29
+  },
+  "operator_decision": {
+    "decided_at": "2026-07-18T01:00:00Z",
+    "reason": "Approve a channel-specific controlled package test.",
+    "status": "APPROVED"
+  },
+  "package_id": "mist_of_ages_caesar_rebellion_package",
+  "package_version": "1.0.0",
+  "portfolio_id": "mist_of_ages_portfolio",
+  "production_handoff_source": "production_handoff.json",
+  "provenance": [
+    {
+      "captured_at": "2026-07-18T00:00:00Z",
+      "evidence_type": "approximate analytics summary",
+      "source": "operator supplied MVP specification"
+    }
+  ],
+  "publishing_package_source": "publishing_package.md",
+  "schema_name": "experiment_record",
+  "schema_version": "1.0.0",
+  "snapshot_ids": [
+    "mist_caesar_manual_snapshot_001"
+  ],
+  "thumbnail_package_version": "1.0.0",
+  "title_used": "Why Caesar Chose Rebellion Over Surrender",
+  "topic_candidate_id": "mist_of_ages_caesar_rebellion_topic",
+  "updated_at": "2026-07-18T01:00:00Z",
+  "video_id": "MIST_OF_AGES_CAESAR_VIDEO_ID_NOT_PROVIDED",
+  "workflow_version": "research-system/0.5.1"
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "next_research_brief_manifest", "type": "object", "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "brief_id", "experiment_id", "channel_id", "portfolio_id", "domain_profile", "previous_experiment_summary", "approved_channel_learning_ids", "approved_portfolio_learning_ids", "avoid_guidance", "repeat_guidance", "next_hypothesis", "research_questions", "market_topic_constraints", "package_constraints", "opening_constraints", "evidence_still_needed", "created_at"],
+  "properties": {
+    "schema_name": {"const": "next_research_brief_manifest"}, "schema_version": {"const": "1.0.0"}, "brief_id": {"type": "string"}, "experiment_id": {"type": "string"}, "channel_id": {"type": "string"}, "portfolio_id": {"type": "string"}, "domain_profile": {"type": "string"}, "previous_experiment_summary": {"type": "string"},
+    "approved_channel_learning_ids": {"type": "array", "items": {"type": "string"}}, "approved_portfolio_learning_ids": {"type": "array", "items": {"type": "string"}}, "avoid_guidance": {"type": "array", "items": {"type": "string"}}, "repeat_guidance": {"type": "array", "items": {"type": "string"}},
+    "next_hypothesis": {"type": "string"}, "research_questions": {"type": "array", "items": {"type": "string"}}, "market_topic_constraints": {"type": "array", "items": {"type": "string"}}, "package_constraints": {"type": "array", "items": {"type": "string"}}, "opening_constraints": {"type": "array", "items": {"type": "string"}}, "evidence_still_needed": {"type": "array", "items": {"type": "string"}}, "created_at": {"type": "string", "format": "date-time"}
+  }
+}

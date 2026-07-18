@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "data_sufficiency_result", "type": "object", "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "sufficiency_id", "snapshot_id", "classification", "reasons", "missing_evidence", "rules_applied"],
+  "properties": {
+    "schema_name": {"const": "data_sufficiency_result"}, "schema_version": {"const": "1.0.0"}, "sufficiency_id": {"type": "string"}, "snapshot_id": {"type": "string"},
+    "classification": {"enum": ["INSUFFICIENT", "EARLY_DIRECTIONAL", "SUFFICIENT_FOR_PACKAGE", "SUFFICIENT_FOR_OPENING", "SUFFICIENT_FOR_CONTENT", "SUFFICIENT_FOR_FINAL_REVIEW"]},
+    "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}}, "missing_evidence": {"type": "array", "items": {"type": "string"}}, "rules_applied": {"type": "object", "additionalProperties": {"type": "number"}}
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "catalog_version": "1.0.0",
+  "schemas": [
+    {"schema_name": "analytics_snapshot", "version": "1.0.0", "path": "schemas/1.0.0/analytics_snapshot.schema.json"},
+    {"schema_name": "normalized_video_metrics", "version": "1.0.0", "path": "schemas/1.0.0/normalized_video_metrics.schema.json"},
+    {"schema_name": "data_sufficiency_result", "version": "1.0.0", "path": "schemas/1.0.0/data_sufficiency_result.schema.json"},
+    {"schema_name": "diagnosis_proposal", "version": "1.0.0", "path": "schemas/1.0.0/diagnosis_proposal.schema.json"},
+    {"schema_name": "learning_proposal", "version": "1.0.0", "path": "schemas/1.0.0/learning_proposal.schema.json"},
+    {"schema_name": "approved_learning", "version": "1.0.0", "path": "schemas/1.0.0/approved_learning.schema.json"},
+    {"schema_name": "experiment_record", "version": "1.0.0", "path": "schemas/1.0.0/experiment_record.schema.json"},
+    {"schema_name": "next_research_brief_manifest", "version": "1.0.0", "path": "schemas/1.0.0/next_research_brief_manifest.schema.json"}
+  ]
+}

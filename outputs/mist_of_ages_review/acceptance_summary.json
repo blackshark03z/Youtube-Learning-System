@@ -1,0 +1,14 @@
+{
+  "approved_channel_learnings": 1,
+  "approved_portfolio_learnings": 0,
+  "automatic_approval": false,
+  "data_sufficiency": "SUFFICIENT_FOR_PACKAGE",
+  "database_used": false,
+  "diagnosis": "PACKAGE_PROBLEM",
+  "oauth_used": false,
+  "operator_decision": "APPROVED",
+  "outputs": 5,
+  "research_system_modified": false,
+  "status": "MVP_ACCEPTANCE_PASS",
+  "youtube_auto_invoked": false
+}

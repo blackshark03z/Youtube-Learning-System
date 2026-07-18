@@ -1,0 +1,40 @@
+{
+  "diagnosis": {
+    "schema_name": "diagnosis_proposal",
+    "schema_version": "1.0.0",
+    "diagnosis_id": "diagnosis:mock001",
+    "category": "MIXED_OR_UNCLEAR",
+    "confidence": "LOW",
+    "supporting_evidence": ["The mock response preserves ambiguity."],
+    "contradicting_evidence": ["The sample is limited."],
+    "missing_evidence": ["Later snapshot"],
+    "alternative_explanations": ["Topic, package, and distribution remain plausible."],
+    "recommended_next_test": "Collect a comparable later snapshot.",
+    "operator_status": "PROPOSED",
+    "source": "AI_MOCK"
+  },
+  "learning_proposals": [
+    {
+      "schema_name": "learning_proposal",
+      "schema_version": "1.0.0",
+      "learning_id": "learning:mock001",
+      "scope": "CHANNEL",
+      "channel_id": "channel_csv_001",
+      "portfolio_id": "portfolio_fixture",
+      "statement": "Keep the result ambiguous until a later comparable snapshot exists.",
+      "evidence_summary": "The available sample is limited.",
+      "confidence": "LOW",
+      "source_video_ids": ["video_csv_001"],
+      "source_experiment_ids": ["experiment:mock001"],
+      "applicability": "Avoid broad generalization from one early experiment.",
+      "contradicting_evidence": [],
+      "status": "PROPOSED",
+      "operator_reason": null,
+      "created_at": "2026-07-18T00:00:00Z"
+    }
+  ],
+  "next_experiment": "Collect a later comparable snapshot.",
+  "next_research_brief_proposal": {
+    "research_questions": ["Which bottleneck persists after more evidence?"]
+  }
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "applicability": "Avoid exact repetition; run a controlled channel-specific test.",
+    "approved_at": "2026-07-18T01:00:00Z",
+    "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+    "confidence": "MEDIUM",
+    "contradicting_evidence": [
+      "No restriction or technical issue is reported."
+    ],
+    "created_at": "2026-07-18T00:00:00Z",
+    "evidence_summary": "Supplied Studio CTR 1.20% is below the configured channel review level.",
+    "learning_id": "learning:0dfcb086da14274ea1a3",
+    "operator_decision": "APPROVED",
+    "operator_reason": "Approve a channel-specific controlled package test.",
+    "portfolio_id": "mist_of_ages_portfolio",
+    "schema_name": "approved_learning",
+    "schema_version": "1.0.0",
+    "scope": "CHANNEL",
+    "source_experiment_ids": [
+      "experiment:ed97b06fd8505827674e"
+    ],
+    "source_video_ids": [
+      "MIST_OF_AGES_CAESAR_VIDEO_ID_NOT_PROVIDED"
+    ],
+    "statement": "Avoid repeating the current package abstraction without a controlled demand-anchor test.",
+    "status": "APPROVED",
+    "strong_rationale": null
+  }
+]

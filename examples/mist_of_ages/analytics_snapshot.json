@@ -1,0 +1,53 @@
+{
+  "schema_name": "analytics_snapshot",
+  "schema_version": "1.0.0",
+  "snapshot_id": "mist_caesar_manual_snapshot_001",
+  "video_id": "MIST_OF_AGES_CAESAR_VIDEO_ID_NOT_PROVIDED",
+  "channel_id": "MIST_OF_AGES_CHANNEL_ID_NOT_PROVIDED",
+  "captured_at": "2026-07-18T00:00:00Z",
+  "window_label": "MANUAL",
+  "observed_metrics": {
+    "impressions": 1700,
+    "views": 29,
+    "unique_viewers": 26,
+    "ctr": 1.2,
+    "restrictions": [],
+    "technical_issues": []
+  },
+  "approximate_fields": ["impressions", "views", "unique_viewers", "ctr"],
+  "source": {
+    "type": "OPERATOR_SUPPLIED_SUMMARY",
+    "location": "START_NEW_PROJECT_SPEC",
+    "notes": "Values were described as approximate in the supplied MVP request."
+  },
+  "missing_fields": [
+    "youtube_video_id",
+    "youtube_channel_id",
+    "upload_timestamp",
+    "watch_time_minutes",
+    "average_view_duration_seconds",
+    "average_percentage_viewed",
+    "retention_checkpoints",
+    "traffic_sources",
+    "device_types",
+    "countries",
+    "subscriber_views",
+    "non_subscriber_views"
+  ],
+  "provenance": [
+    {
+      "source": "operator supplied MVP specification",
+      "evidence_type": "approximate analytics summary",
+      "captured_at": "2026-07-18T00:00:00Z"
+    }
+  ],
+  "source_extra_fields": {
+    "qualitative_observations": [
+      "Performance plateaued after initial testing.",
+      "The title was abstract.",
+      "The thumbnail did not clearly retain the Rubicon demand anchor.",
+      "The opening became abstract and legal around 15-30 seconds."
+    ],
+    "identity_status": "ACTUAL_VIDEO_AND_CHANNEL_IDS_NOT_SUPPLIED"
+  }
+}
