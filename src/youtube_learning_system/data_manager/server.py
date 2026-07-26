@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .imports import MAX_INPUT_BYTES
-from .live.oauth import OAuthService
+from .live.oauth import OAuthCredentialStoreError, OAuthService
 from .live.provider import GoogleYouTubeProvider
 from .live.secret_store import InMemorySecretStore, WindowsCredentialStore
 from .live.service import LiveAcquisitionService
@@ -77,7 +77,10 @@ class DataManagerHandler(BaseHTTPRequestHandler):
             return {}
         if length > MAX_REQUEST_BYTES:
             raise ValueError("request exceeds the data-manager body limit")
-        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("Request JSON is malformed.") from None
         if not isinstance(body, dict):
             raise ValueError("JSON request body must be an object")
         return body
@@ -177,6 +180,8 @@ class DataManagerHandler(BaseHTTPRequestHandler):
             self._static(parsed.path)
         except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except OAuthCredentialStoreError as exc:
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
         except Exception:
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal server error"})
 
@@ -290,8 +295,10 @@ class DataManagerHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.CREATED, result)
                 return
             self._json(HTTPStatus.NOT_FOUND, {"error": "route not found"})
-        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except OAuthCredentialStoreError as exc:
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
         except Exception:
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal server error"})
 

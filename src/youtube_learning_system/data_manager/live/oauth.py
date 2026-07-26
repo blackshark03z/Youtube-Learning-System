@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 import urllib.parse
@@ -29,6 +30,33 @@ TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
 OAUTH_CLIENT_TARGET = "YouTubeLearningSystem/OAuthClient/v1"
 TOKEN_TARGET_PREFIX = "YouTubeLearningSystem/OAuthToken/"
+GOOGLE_CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$")
+ALLOWED_AUTH_ENDPOINTS = {
+    ("accounts.google.com", "/o/oauth2/v2/auth"),
+    ("accounts.google.com", "/o/oauth2/auth"),
+}
+ALLOWED_TOKEN_ENDPOINTS = {
+    ("oauth2.googleapis.com", "/token"),
+    ("accounts.google.com", "/o/oauth2/token"),
+}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+WEB_CLIENT_MESSAGE = (
+    "This file is a Web application OAuth client. "
+    "Create and download an OAuth client of type Desktop app."
+)
+UNSUPPORTED_CLIENT_MESSAGE = (
+    "This file is not a Desktop app OAuth client. "
+    "Create and download an OAuth client of type Desktop app."
+)
+MISSING_FIELDS_MESSAGE = "The Desktop OAuth client JSON is missing required fields."
+ENDPOINT_MESSAGE = "The OAuth client contains a non-Google or unsafe endpoint."
+REDIRECT_MESSAGE = "The Desktop OAuth client must contain only safe loopback HTTP redirects."
+STORE_MESSAGE = "The protected credential store could not save the OAuth client configuration."
+
+
+class OAuthCredentialStoreError(RuntimeError):
+    pass
 
 
 class OAuthTransport(Protocol):
@@ -116,38 +144,89 @@ class OAuthService:
         return utc_iso(self.now())
 
     @staticmethod
-    def _client_config(payload: dict[str, Any]) -> dict[str, Any]:
-        config = payload.get("installed") or payload.get("web") or payload
+    def _validate_endpoint(value: Any, allowed: set[tuple[str, str]]) -> None:
+        if not isinstance(value, str) or not value:
+            raise ValueError(MISSING_FIELDS_MESSAGE)
+        try:
+            parsed = urllib.parse.urlsplit(value)
+            port = parsed.port
+        except ValueError:
+            raise ValueError(ENDPOINT_MESSAGE) from None
+        if (
+            parsed.scheme.casefold() != "https"
+            or (parsed.hostname or "").casefold() not in {host for host, _ in allowed}
+            or ((parsed.hostname or "").casefold(), parsed.path) not in allowed
+            or port not in {None, 443}
+            or parsed.username is not None
+            or parsed.password is not None
+            or bool(parsed.query)
+            or bool(parsed.fragment)
+        ):
+            raise ValueError(ENDPOINT_MESSAGE)
+
+    @staticmethod
+    def _validate_redirects(value: Any) -> None:
+        if not isinstance(value, list) or not value:
+            raise ValueError(MISSING_FIELDS_MESSAGE)
+        for redirect in value:
+            if not isinstance(redirect, str) or not redirect:
+                raise ValueError(REDIRECT_MESSAGE)
+            try:
+                parsed = urllib.parse.urlsplit(redirect)
+                port = parsed.port
+            except ValueError:
+                raise ValueError(REDIRECT_MESSAGE) from None
+            if (
+                parsed.scheme.casefold() != "http"
+                or (parsed.hostname or "").casefold() not in LOOPBACK_HOSTS
+                or port is not None and not 1 <= port <= 65535
+                or parsed.username is not None
+                or parsed.password is not None
+                or bool(parsed.query)
+                or bool(parsed.fragment)
+                or parsed.path not in {"", "/"}
+            ):
+                raise ValueError(REDIRECT_MESSAGE)
+
+    @classmethod
+    def _client_config(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError(MISSING_FIELDS_MESSAGE)
+        if "web" in payload:
+            raise ValueError(WEB_CLIENT_MESSAGE)
+        if "installed" not in payload:
+            raise ValueError(UNSUPPORTED_CLIENT_MESSAGE)
+        config = payload.get("installed")
         if not isinstance(config, dict):
-            raise ValueError("OAuth client configuration required")
+            raise ValueError(MISSING_FIELDS_MESSAGE)
         client_id = str(config.get("client_id", "")).strip()
         client_secret = str(config.get("client_secret", ""))
-        if not client_id:
-            raise ValueError("OAuth client configuration required")
-        auth_uri = str(config.get("auth_uri", AUTH_ENDPOINT))
-        token_uri = str(config.get("token_uri", TOKEN_ENDPOINT))
-        if auth_uri != AUTH_ENDPOINT or token_uri != TOKEN_ENDPOINT:
-            raise ValueError("only official Google OAuth endpoints are supported")
-        redirects = config.get("redirect_uris", [])
-        if redirects and not any(
-            str(item).startswith("http://127.0.0.1")
-            or str(item).startswith("http://localhost")
-            for item in redirects
-        ):
-            raise ValueError("OAuth client must support a loopback redirect")
+        auth_uri = config.get("auth_uri")
+        token_uri = config.get("token_uri")
+        redirects = config.get("redirect_uris")
+        if not client_id or not client_secret or auth_uri is None or token_uri is None:
+            raise ValueError(MISSING_FIELDS_MESSAGE)
+        if not GOOGLE_CLIENT_ID.fullmatch(client_id):
+            raise ValueError("The Desktop OAuth client does not contain an official Google client identity.")
+        cls._validate_endpoint(auth_uri, ALLOWED_AUTH_ENDPOINTS)
+        cls._validate_endpoint(token_uri, ALLOWED_TOKEN_ENDPOINTS)
+        cls._validate_redirects(redirects)
         return {
             "client_id": client_id,
             "client_secret": client_secret,
-            "auth_uri": auth_uri,
-            "token_uri": token_uri,
+            "auth_uri": AUTH_ENDPOINT,
+            "token_uri": TOKEN_ENDPOINT,
         }
 
     def configure_client(self, payload: dict[str, Any]) -> dict[str, Any]:
         config = self._client_config(payload)
-        self.store.set_json(OAUTH_CLIENT_TARGET, config)
+        try:
+            self.store.set_json(OAUTH_CLIENT_TARGET, config)
+        except Exception:
+            raise OAuthCredentialStoreError(STORE_MESSAGE) from None
         return {
             "configured": True,
-            "client_id": config["client_id"],
+            "client_type": "installed",
             "scopes": list(OAUTH_SCOPES),
             "credential_reference": OAUTH_CLIENT_TARGET,
         }
@@ -156,7 +235,7 @@ class OAuthService:
         config = self.store.get_json(OAUTH_CLIENT_TARGET)
         return {
             "configured": bool(config),
-            "client_id": config.get("client_id") if config else None,
+            "client_type": "installed" if config else None,
             "scopes": list(OAUTH_SCOPES),
             "credential_reference": OAUTH_CLIENT_TARGET if config else None,
         }
@@ -188,7 +267,7 @@ class OAuthService:
         })
         url = f"{AUTH_ENDPOINT}?{query}"
         self.browser_open(url)
-        return {"status": "AWAITING_OWNER_CONSENT", "authorization_url": url, "expires_in_seconds": 300}
+        return {"status": "AWAITING_OWNER_CONSENT", "expires_in_seconds": 300}
 
     def cancel(self, state: str | None = None) -> dict[str, Any]:
         if state:

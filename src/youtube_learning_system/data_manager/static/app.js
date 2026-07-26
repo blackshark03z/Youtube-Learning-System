@@ -80,8 +80,9 @@ function render() {
       <span class="machine-value">${escapeHtml(item.dataset_id)}</span></span></label>`).join("") : "<p>Import at least one dataset before exporting.</p>";
 
   byId("oauth-config-status").textContent = state.oauthStatus.configured
-    ? "OAuth client configured securely. Read-only scopes are fixed."
+    ? "OAuth client configuration is ready. Read-only scopes are fixed."
     : "OAuth client configuration required";
+  byId("connect-google").disabled = !state.oauthStatus.configured;
   byId("connection-list").innerHTML = state.connections.length ? state.connections.map((item) => `
     <article class="card"><h3>Connected Google account</h3>
       <span class="badge">${escapeHtml(item.status)}</span>
@@ -320,10 +321,16 @@ byId("configure-oauth").addEventListener("click", async () => {
   const file = byId("oauth-client-file").files[0];
   if (!file) { notice("Select the downloaded OAuth client JSON first.", true); return; }
   try {
-    const clientConfig = JSON.parse(await file.text());
+    let clientConfig;
+    try {
+      clientConfig = JSON.parse(await file.text());
+    } catch {
+      notice("The selected OAuth client JSON is malformed.", true);
+      return;
+    }
     await api("/api/oauth/configure", { method: "POST", body: JSON.stringify({ client_config: clientConfig }) });
     await refresh();
-    notice("OAuth client reference saved in the protected credential store.");
+    notice("OAuth client configuration stored securely and ready to connect.");
   } catch (error) { notice(error.message, true); }
 });
 

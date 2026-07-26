@@ -154,13 +154,8 @@ def oauth_service(tmp_path: Path):
     return oauth, transport, opened
 
 
-def connected_oauth(tmp_path: Path):
-    oauth, transport, opened = oauth_service(tmp_path)
-    with pytest.raises(ValueError, match="OAuth client configuration required"):
-        oauth.begin()
-    with pytest.raises(ValueError, match="OAuth client configuration required"):
-        oauth.configure_client({"type": "service_account", "private_key": "never-accepted"})
-    oauth.configure_client({
+def desktop_client_config() -> dict:
+    return {
         "installed": {
             "client_id": "synthetic-client.apps.googleusercontent.com",
             "client_secret": "synthetic-client-secret",
@@ -168,9 +163,18 @@ def connected_oauth(tmp_path: Path):
             "token_uri": "https://oauth2.googleapis.com/token",
             "redirect_uris": ["http://127.0.0.1"],
         }
-    })
-    started = oauth.begin()
-    query = parse_qs(urlparse(started["authorization_url"]).query)
+    }
+
+
+def connected_oauth(tmp_path: Path):
+    oauth, transport, opened = oauth_service(tmp_path)
+    with pytest.raises(ValueError, match="OAuth client configuration required"):
+        oauth.begin()
+    with pytest.raises(ValueError, match="Desktop app"):
+        oauth.configure_client({"type": "service_account", "private_key": "never-accepted"})
+    oauth.configure_client(desktop_client_config())
+    oauth.begin()
+    query = parse_qs(urlparse(opened[-1]).query)
     assert query["scope"] == [" ".join((
         "https://www.googleapis.com/auth/youtube.readonly",
         "https://www.googleapis.com/auth/yt-analytics.readonly",
@@ -179,8 +183,8 @@ def connected_oauth(tmp_path: Path):
     assert len(query["code_challenge"][0]) >= 43
     with pytest.raises(ValueError, match="state mismatch"):
         oauth.callback("wrong-state", "code")
-    started = oauth.begin()
-    state = parse_qs(urlparse(started["authorization_url"]).query)["state"][0]
+    oauth.begin()
+    state = parse_qs(urlparse(opened[-1]).query)["state"][0]
     connected = oauth.callback(state, "synthetic-code")
     assert connected["status"] == "CONNECTED"
     assert transport.exchange_forms[0]["code_verifier"]
@@ -204,11 +208,11 @@ def test_oauth_pkce_state_timeout_cancel_secure_reference_and_revoke(tmp_path: P
 
 
 def test_oauth_timeout_and_cancel_are_fail_closed(tmp_path: Path) -> None:
-    oauth, _, _ = oauth_service(tmp_path)
-    oauth.configure_client({"client_id": "client", "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth", "token_uri": "https://oauth2.googleapis.com/token"})
-    started = oauth.begin()
+    oauth, _, opened = oauth_service(tmp_path)
+    oauth.configure_client(desktop_client_config())
+    oauth.begin()
     oauth.monotonic = lambda: 1000.0
-    state = parse_qs(urlparse(started["authorization_url"]).query)["state"][0]
+    state = parse_qs(urlparse(opened[-1]).query)["state"][0]
     with pytest.raises(ValueError, match="timed out"):
         oauth.callback(state, "code")
     assert oauth.cancel()["status"] == "CANCELLED"
@@ -355,10 +359,16 @@ def test_google_provider_uses_only_official_read_endpoints_without_network(tmp_p
             return Response()
 
     store = InMemorySecretStore()
-    oauth = OAuthService(tmp_path / "runtime", store=store, transport=FakeOAuthTransport(), browser_open=lambda _: True)
-    oauth.configure_client({"client_id": "client", "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth", "token_uri": "https://oauth2.googleapis.com/token"})
-    started = oauth.begin()
-    state = parse_qs(urlparse(started["authorization_url"]).query)["state"][0]
+    opened = []
+    oauth = OAuthService(
+        tmp_path / "runtime",
+        store=store,
+        transport=FakeOAuthTransport(),
+        browser_open=lambda url: opened.append(url) or True,
+    )
+    oauth.configure_client(desktop_client_config())
+    oauth.begin()
+    state = parse_qs(urlparse(opened[-1]).query)["state"][0]
     connection_id = oauth.callback(state, "code")["connection_id"]
     session = Session()
     provider = GoogleYouTubeProvider(oauth, connection_id, session=session)

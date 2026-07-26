@@ -63,6 +63,7 @@ h2 { font-size: 19px; margin: 28px 0 14px; }
 p { margin: 0; color: #5d687a; overflow-wrap: break-word; }
 button { border: 1px solid #bbc5d3; border-radius: 5px; background: #fff; color: #233047; padding: 8px 14px; cursor: pointer; }
 button:hover { background: #f2f5f8; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
 button.primary { border-color: #1769aa; background: #1769aa; color: #fff; font-weight: 700; }
 button.primary:hover { background: #10598f; }
 .notice { margin-bottom: 20px; border: 1px solid #a9c6df; background: #eaf4fc; border-radius: 5px; padding: 12px 14px; }
