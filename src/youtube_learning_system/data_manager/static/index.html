@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Owned Channel Data</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <strong>Learning System</strong>
+      <span>Owned Channel Data</span>
+    </div>
+    <span class="mode">Offline manual import</span>
+  </header>
+  <div class="shell">
+    <nav class="sidebar" aria-label="Data manager">
+      <button class="nav-button active" data-view="overview">My Channel Data</button>
+      <button class="nav-button" data-view="channels">Channels</button>
+      <button class="nav-button" data-view="import">Import Data</button>
+      <button class="nav-button" data-view="datasets">Datasets</button>
+      <button class="nav-button" data-view="export">Export</button>
+    </nav>
+    <main id="main-content" tabindex="-1">
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+      <section class="view active" id="view-overview">
+        <div class="section-heading">
+          <div><h1>My Channel Data</h1><p>Registered owned channels and immutable imported history.</p></div>
+          <button class="primary" data-go="import">Import data</button>
+        </div>
+        <div class="summary-grid" id="summary-grid"></div>
+        <h2>Recent datasets</h2>
+        <div class="card-grid" id="recent-datasets"></div>
+      </section>
+
+      <section class="view" id="view-channels">
+        <div class="section-heading"><div><h1>Owned Channels</h1><p>Register only channels you own or operate.</p></div></div>
+        <form id="channel-form" class="form-grid">
+          <label>Display name<input name="display_name" required autocomplete="organization"></label>
+          <label>YouTube channel ID<input name="external_youtube_channel_id" placeholder="Optional"></label>
+          <label>Market<input name="market" placeholder="US"></label>
+          <label>Language<input name="language" placeholder="en"></label>
+          <div class="form-actions"><button class="primary" type="submit">Register channel</button></div>
+        </form>
+        <div class="card-grid" id="channel-list"></div>
+      </section>
+
+      <section class="view" id="view-import">
+        <div class="section-heading"><div><h1>Import Data</h1><p>Preview a JSON or CSV file before creating an immutable dataset.</p></div></div>
+        <div class="resource-links">
+          <a href="/api/templates/daily_metrics.csv" download>Download CSV template</a>
+          <a href="/api/examples/daily_metrics.csv" download>Download synthetic example</a>
+        </div>
+        <form id="import-form" class="form-grid">
+          <label>Owned channel<select id="import-channel" required></select></label>
+          <label>Collection mode<select id="collection-mode"><option value="FULL">Full import</option><option value="INCREMENTAL">Incremental import</option></select></label>
+          <label class="wide">JSON or CSV file<input id="import-file" type="file" accept=".json,.csv,application/json,text/csv" required></label>
+          <div class="form-actions"><button class="primary" type="submit">Preview import</button></div>
+        </form>
+        <div id="import-preview" class="detail-panel" hidden></div>
+      </section>
+
+      <section class="view" id="view-datasets">
+        <div class="section-heading"><div><h1>Datasets</h1><p>Immutable history with coverage and missing-data boundaries.</p></div></div>
+        <div class="filter-row">
+          <label class="filter">Filter by channel<select id="dataset-filter"></select></label>
+          <label class="filter">Filter by status<select id="status-filter">
+            <option value="">All statuses</option>
+            <option value="ACTIVE">Active</option>
+            <option value="ARCHIVE_REQUESTED">Archive requested</option>
+          </select></label>
+        </div>
+        <div class="card-grid" id="dataset-list"></div>
+        <div id="dataset-detail" class="detail-panel" hidden></div>
+      </section>
+
+      <section class="view" id="view-export">
+        <div class="section-heading"><div><h1>Export</h1><p>Create one portable Owned Channel Data Pack from selected datasets.</p></div></div>
+        <form id="export-form">
+          <div id="export-datasets" class="selection-list"></div>
+          <div class="form-actions"><button class="primary" type="submit">Create data pack</button></div>
+        </form>
+        <div id="export-result" class="detail-panel" hidden></div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

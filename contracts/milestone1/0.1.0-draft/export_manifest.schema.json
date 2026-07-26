@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/export_manifest.schema.json",
+  "title": "Export Manifest",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research, Learning, and Studio producers; no ZIP creation or ChatGPT integration is implemented.",
+  "x-mutation-policy": "An export identity is immutable for one ordered descriptor set and source lineage.",
+  "x-rejection-behavior": "Reject lost source lineage, duplicate or unsafe paths, split inconsistencies, secret material, or public/authorized classification merging.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "export_id",
+    "export_profile",
+    "source_datasets",
+    "created_at",
+    "producing_system",
+    "files",
+    "coverage_report_path",
+    "readme_path",
+    "data_dictionary_path",
+    "analysis_guide_path",
+    "checksums_path",
+    "channel_index_path",
+    "video_index_path",
+    "missing_data_report_path",
+    "split_export",
+    "integrity_status",
+    "no_secrets",
+    "external_analysis_policy"
+  ],
+  "properties": {
+    "schema_name": {"const": "export_manifest"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "export_id": {"type": "string", "minLength": 1},
+    "export_profile": {
+      "enum": ["OWNED_CHANNEL_DATA_PACK", "MARKET_RESEARCH_DATA_PACK", "COMBINED_CHATGPT_ANALYSIS_PACK"]
+    },
+    "source_datasets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["dataset_id", "dataset_type", "producing_system", "data_access_classification"],
+        "properties": {
+          "dataset_id": {"type": "string", "minLength": 1},
+          "dataset_type": {"enum": ["OWNED_CHANNEL_DATASET", "MARKET_RESEARCH_DATASET"]},
+          "producing_system": {"enum": ["research-system", "learning-system"]},
+          "data_access_classification": {"enum": ["OWNED_AUTHORIZED", "PUBLIC", "MANUAL_IMPORT"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "created_at": {"type": "string", "format": "date-time"},
+    "producing_system": {"enum": ["research-system", "learning-system", "studio-control"]},
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "portable_file_descriptor.schema.json"}
+    },
+    "coverage_report_path": {"type": "string", "minLength": 1},
+    "readme_path": {"type": ["string", "null"], "minLength": 1},
+    "data_dictionary_path": {"type": ["string", "null"], "minLength": 1},
+    "analysis_guide_path": {"type": ["string", "null"], "minLength": 1},
+    "checksums_path": {"type": ["string", "null"], "minLength": 1},
+    "channel_index_path": {"type": ["string", "null"], "minLength": 1},
+    "video_index_path": {"type": ["string", "null"], "minLength": 1},
+    "missing_data_report_path": {"type": ["string", "null"], "minLength": 1},
+    "split_export": {
+      "type": ["object", "null"],
+      "required": ["part_number", "total_parts", "index_path"],
+      "properties": {
+        "part_number": {"type": "integer", "minimum": 1},
+        "total_parts": {"type": "integer", "minimum": 1},
+        "index_path": {"type": ["string", "null"], "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "integrity_status": {"enum": ["VERIFIED", "NOT_VERIFIED", "FAILED"]},
+    "no_secrets": {"const": true},
+    "external_analysis_policy": {
+      "type": "object",
+      "required": [
+        "classification",
+        "observed_source_data",
+        "verified_evidence",
+        "automatically_approved",
+        "automatic_research_writeback"
+      ],
+      "properties": {
+        "classification": {"const": "EXTERNAL_ANALYSIS"},
+        "observed_source_data": {"const": false},
+        "verified_evidence": {"const": false},
+        "automatically_approved": {"const": false},
+        "automatic_research_writeback": {"const": false}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

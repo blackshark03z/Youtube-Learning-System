@@ -14,6 +14,7 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 youtube-learning-system = "youtube_learning_system.__main__:main"
+youtube-learning-data-manager = "youtube_learning_system.data_manager.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -21,6 +22,12 @@ where = ["src"]
 [tool.setuptools.data-files]
 "schemas" = ["schemas/catalog.json"]
 "schemas/1.0.0" = ["schemas/1.0.0/*.json"]
+"contracts/milestone1/0.1.0-draft" = [
+  "contracts/milestone1/0.1.0-draft/*.json",
+]
+
+[tool.setuptools.package-data]
+"youtube_learning_system.data_manager" = ["static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

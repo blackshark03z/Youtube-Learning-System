@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/collection_job_record.schema.json",
+  "title": "Collection Job Record",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research and Learning producers; no scheduler, worker, or collector is implemented.",
+  "x-mutation-policy": "Job identity is stable; lifecycle transitions and checkpoints are append-audited by the future owner system.",
+  "x-rejection-behavior": "Reject missing selection, invalid ranges, inconsistent lifecycle timestamps, or duplicate result identities.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "collection_job_id",
+    "owner_system",
+    "connection_ids",
+    "selected_studio_channel_ids",
+    "cohort_id",
+    "requested_date_range",
+    "requested_data_categories",
+    "collection_mode",
+    "include_comments",
+    "lifecycle_status",
+    "created_at",
+    "started_at",
+    "completed_at",
+    "checkpoint_reference",
+    "quota_report",
+    "failure_summary",
+    "result_dataset_ids"
+  ],
+  "properties": {
+    "schema_name": {"const": "collection_job_record"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "collection_job_id": {"type": "string", "minLength": 1},
+    "owner_system": {"enum": ["research-system", "learning-system"]},
+    "connection_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "selected_studio_channel_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "cohort_id": {"type": ["string", "null"], "minLength": 1},
+    "requested_date_range": {"$ref": "#/$defs/date_range"},
+    "requested_data_categories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "collection_mode": {"enum": ["FULL", "INCREMENTAL"]},
+    "include_comments": {"type": "boolean"},
+    "lifecycle_status": {
+      "enum": ["PLANNED", "RUNNING", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED", "RECOVERY_REQUIRED"]
+    },
+    "created_at": {"type": "string", "format": "date-time"},
+    "started_at": {"type": ["string", "null"], "format": "date-time"},
+    "completed_at": {"type": ["string", "null"], "format": "date-time"},
+    "checkpoint_reference": {"type": ["string", "null"], "minLength": 1},
+    "quota_report": {
+      "type": "object",
+      "required": ["status", "units_requested", "units_consumed", "partial_result"],
+      "properties": {
+        "status": {"enum": ["NOT_APPLICABLE", "WITHIN_LIMIT", "PARTIAL_QUOTA", "QUOTA_EXHAUSTED", "UNKNOWN"]},
+        "units_requested": {"type": ["integer", "null"], "minimum": 0},
+        "units_consumed": {"type": ["integer", "null"], "minimum": 0},
+        "partial_result": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "failure_summary": {"type": ["string", "null"]},
+    "result_dataset_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    }
+  },
+  "anyOf": [
+    {"properties": {"selected_studio_channel_ids": {"minItems": 1}}},
+    {"properties": {"cohort_id": {"type": "string", "minLength": 1}}}
+  ],
+  "$defs": {
+    "date_range": {
+      "type": "object",
+      "required": ["start_date", "end_date"],
+      "properties": {
+        "start_date": {"type": "string", "format": "date"},
+        "end_date": {"type": "string", "format": "date"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

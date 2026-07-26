@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/shared_channel_reference.schema.json",
+  "title": "Shared Channel Reference",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research and Learning producers; no registry service is implemented.",
+  "x-mutation-policy": "Stable identities are immutable; lifecycle and optional descriptive metadata may be superseded by a new validated record.",
+  "x-rejection-behavior": "Reject unknown classifications, missing identity, secret material, or conflicting domain ownership.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "studio_channel_id",
+    "channel_id",
+    "external_youtube_channel_id",
+    "display_name",
+    "channel_classification",
+    "market",
+    "language",
+    "owning_domain",
+    "lifecycle_status",
+    "created_at",
+    "validated_at"
+  ],
+  "properties": {
+    "schema_name": {"const": "shared_channel_reference"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "studio_channel_id": {"type": "string", "minLength": 1},
+    "channel_id": {"type": ["string", "null"], "minLength": 1},
+    "external_youtube_channel_id": {"type": ["string", "null"], "minLength": 1},
+    "display_name": {"type": "string", "minLength": 1},
+    "channel_classification": {"enum": ["OWNED_CHANNEL", "COMPETITOR_CHANNEL"]},
+    "market": {"type": ["string", "null"], "minLength": 1},
+    "language": {"type": ["string", "null"], "minLength": 1},
+    "owning_domain": {"enum": ["research-system", "learning-system"]},
+    "lifecycle_status": {"enum": ["DRAFT", "ACTIVE", "UNAVAILABLE", "REVOKED", "ARCHIVED"]},
+    "created_at": {"type": "string", "format": "date-time"},
+    "validated_at": {"type": ["string", "null"], "format": "date-time"}
+  },
+  "additionalProperties": false
+}

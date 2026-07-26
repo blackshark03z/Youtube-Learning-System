@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/coverage_report.schema.json",
+  "title": "Coverage Report",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research and Learning producers; no collection capability is implied.",
+  "x-mutation-policy": "Coverage is immutable for one dataset identity.",
+  "x-rejection-behavior": "Reject overlapping availability states, public/private conflicts, invalid date coverage, or zero values represented as unavailable.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "coverage_report_id",
+    "dataset_id",
+    "data_access_classification",
+    "requested_data_categories",
+    "collected_data_categories",
+    "unavailable_data_categories",
+    "unsupported_data_categories",
+    "permission_failures",
+    "partial_collections",
+    "channel_coverage",
+    "row_count",
+    "freshness_status",
+    "metric_availability",
+    "warnings",
+    "collection_errors",
+    "created_at"
+  ],
+  "properties": {
+    "schema_name": {"const": "coverage_report"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "coverage_report_id": {"type": "string", "minLength": 1},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "data_access_classification": {"enum": ["OWNED_AUTHORIZED", "PUBLIC", "MANUAL_IMPORT"]},
+    "requested_data_categories": {"$ref": "#/$defs/categories"},
+    "collected_data_categories": {"$ref": "#/$defs/categories"},
+    "unavailable_data_categories": {"$ref": "#/$defs/categories"},
+    "unsupported_data_categories": {"$ref": "#/$defs/categories"},
+    "permission_failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "reason"],
+        "properties": {
+          "category": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "partial_collections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "reason"],
+        "properties": {
+          "category": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "channel_coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["studio_channel_id", "video_count", "date_range", "row_count"],
+        "properties": {
+          "studio_channel_id": {"type": "string", "minLength": 1},
+          "video_count": {"type": "integer", "minimum": 0},
+          "date_range": {"$ref": "#/$defs/date_range"},
+          "row_count": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    "row_count": {"type": "integer", "minimum": 0},
+    "freshness_status": {"enum": ["CURRENT", "STALE", "EXPIRED", "UNKNOWN"]},
+    "metric_availability": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "status", "zero_value_count"],
+        "properties": {
+          "category": {"type": "string", "minLength": 1},
+          "status": {"enum": ["COLLECTED", "UNAVAILABLE", "UNSUPPORTED", "PERMISSION_DENIED"]},
+          "zero_value_count": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "collection_errors": {"type": "array", "items": {"type": "string"}},
+    "created_at": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {
+    "categories": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "date_range": {
+      "type": "object",
+      "required": ["start_date", "end_date"],
+      "properties": {
+        "start_date": {"type": "string", "format": "date"},
+        "end_date": {"type": "string", "format": "date"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

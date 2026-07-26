@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/data_connection_reference.schema.json",
+  "title": "Data Connection Reference",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research and Learning producers; credential storage and connection execution are not implemented.",
+  "x-mutation-policy": "Connection status changes create auditable revisions while connection identity remains stable.",
+  "x-rejection-behavior": "Reject secret payloads, invalid authorization classification, missing scope, or invalid timestamps.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "connection_id",
+    "connection_type",
+    "studio_channel_ids",
+    "authorized_account_scope",
+    "authorization_classification",
+    "status",
+    "created_at",
+    "validated_at",
+    "revoked_at"
+  ],
+  "properties": {
+    "schema_name": {"const": "data_connection_reference"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "connection_id": {"type": "string", "minLength": 1},
+    "connection_type": {"enum": ["OWNED_AUTHORIZED", "PUBLIC_YOUTUBE_DATA", "MANUAL_IMPORT"]},
+    "studio_channel_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "authorized_account_scope": {"type": ["string", "null"], "minLength": 1},
+    "authorization_classification": {
+      "enum": ["READ_ONLY_AUTHORIZED", "PUBLIC_NO_AUTHORIZATION", "MANUAL_OPERATOR_SUPPLIED"]
+    },
+    "status": {
+      "enum": ["PENDING_VALIDATION", "ACTIVE", "PERMISSION_REVOKED", "UNAVAILABLE", "DISABLED"]
+    },
+    "created_at": {"type": "string", "format": "date-time"},
+    "validated_at": {"type": ["string", "null"], "format": "date-time"},
+    "revoked_at": {"type": ["string", "null"], "format": "date-time"}
+  },
+  "anyOf": [
+    {"properties": {"studio_channel_ids": {"minItems": 1}}},
+    {"properties": {"authorized_account_scope": {"type": "string", "minLength": 1}}}
+  ],
+  "additionalProperties": false
+}

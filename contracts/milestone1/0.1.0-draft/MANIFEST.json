@@ -1,0 +1,15 @@
+{
+  "contract_version": "0.1.0-draft",
+  "maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "source_repository": "studio-control",
+  "source_commit": "9539bd72359ed0bd59aec75398081207f349d6c9",
+  "files": {
+    "collection_job_record.schema.json": "2e4b084ef0635982511a63ad82e31f8641b59d36a26f3f65bdc1996b01083c6f",
+    "coverage_report.schema.json": "70cffb70d649830747e81bf6b28df92ee53e3891fc765dc0883511b7efc620c3",
+    "data_connection_reference.schema.json": "72424047296e504fdabd953a531f44df6117e5a7b6f81166a8c95f9b4923dd0d",
+    "dataset_manifest.schema.json": "e0d8122c404e46a94e54096f42201fe269a7ef2ae91a845f8d0fc5ff8d0eae56",
+    "export_manifest.schema.json": "d0362277b35d063c87d421487cc3c88bbbd50e7fbd346ef205e2694627ba9287",
+    "portable_file_descriptor.schema.json": "2f6ebbb84aca3ec3193cbc20640baeca6166233ee17b3bfb621d6d190075c69a",
+    "shared_channel_reference.schema.json": "72427d678b7ca9bcc3e8ea9b7e8859e3a4a34f9669cea1c1f40f9eebbc05bacc"
+  }
+}

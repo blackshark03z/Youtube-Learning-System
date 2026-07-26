@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/portable_file_descriptor.schema.json",
+  "title": "Portable File Descriptor",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Shared descriptor for future data exports; no ZIP service is implemented.",
+  "x-mutation-policy": "A descriptor is immutable for the referenced file bytes.",
+  "x-rejection-behavior": "Reject absolute or traversal paths, invalid checksums, secret material, or external analysis represented as verified evidence.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "role",
+    "storage_location",
+    "media_type",
+    "file_format",
+    "byte_size",
+    "checksum",
+    "row_count",
+    "studio_channel_ids",
+    "dataset_ids",
+    "data_access_classification",
+    "data_origin_classification",
+    "evidence_status",
+    "approval_status",
+    "automatic_research_writeback",
+    "compression"
+  ],
+  "properties": {
+    "schema_name": {"const": "portable_file_descriptor"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "role": {
+      "enum": [
+        "DATA",
+        "COVERAGE_REPORT",
+        "README",
+        "DATA_DICTIONARY",
+        "ANALYSIS_GUIDE",
+        "CHECKSUMS",
+        "CHANNEL_INDEX",
+        "VIDEO_INDEX",
+        "MISSING_DATA_REPORT",
+        "EXPORT_INDEX",
+        "EXTERNAL_ANALYSIS"
+      ]
+    },
+    "storage_location": {
+      "type": "string",
+      "pattern": "^(?![A-Za-z]:|/|.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)).+$"
+    },
+    "media_type": {"type": "string", "minLength": 1},
+    "file_format": {"type": "string", "minLength": 1},
+    "byte_size": {"type": "integer", "minimum": 0},
+    "checksum": {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+    "row_count": {"type": ["integer", "null"], "minimum": 0},
+    "studio_channel_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "dataset_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "data_access_classification": {
+      "enum": ["PUBLIC", "OWNED_AUTHORIZED", "MANUAL_IMPORT", "MIXED_NOT_MERGED", "NOT_APPLICABLE"]
+    },
+    "data_origin_classification": {
+      "enum": [
+        "OWNED_AUTHORIZED_DATA",
+        "COMPETITOR_PUBLIC_DATA",
+        "MANUAL_IMPORTED_DATA",
+        "DERIVED_TECHNICAL_FIELDS",
+        "EXTERNAL_ANALYSIS",
+        "DOCUMENTATION"
+      ]
+    },
+    "evidence_status": {"enum": ["VERIFIED_EVIDENCE", "UNVERIFIED", "UNSUPPORTED_CLAIM", "NOT_APPLICABLE"]},
+    "approval_status": {"enum": ["NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"]},
+    "automatic_research_writeback": {"const": false},
+    "compression": {
+      "type": ["object", "null"],
+      "required": ["algorithm", "uncompressed_byte_size"],
+      "properties": {
+        "algorithm": {"enum": ["GZIP", "ZSTD", "ZIP_MEMBER"]},
+        "uncompressed_byte_size": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

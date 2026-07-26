@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.youtube.studio/schemas/dataset_manifest.schema.json",
+  "title": "Dataset Manifest",
+  "type": "object",
+  "x-owner": "studio-control",
+  "x-schema-version": "0.1.0-draft",
+  "x-maturity": "IMPLEMENTED_DRAFT_CONTRACT",
+  "x-compatibility-policy": "Future Research and Learning producers; domain row schemas and dataset storage are not implemented.",
+  "x-mutation-policy": "A dataset manifest is immutable; incremental or corrected data uses a new dataset identity and optional parent lineage.",
+  "x-rejection-behavior": "Reject source/access conflicts, private competitor analytics, invalid lineage, invalid checksums, or ambiguous missing data.",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "dataset_id",
+    "producing_system",
+    "dataset_type",
+    "included_channels",
+    "source_classifications",
+    "data_access_classification",
+    "data_categories",
+    "collection_period",
+    "collected_at",
+    "data_date_range",
+    "record_schema_id",
+    "file_count",
+    "row_count",
+    "completeness_status",
+    "freshness_status",
+    "missing_data",
+    "collection_job_ids",
+    "content_sha256",
+    "integrity_status",
+    "data_status",
+    "parent_dataset_id"
+  ],
+  "properties": {
+    "schema_name": {"const": "dataset_manifest"},
+    "schema_version": {"const": "0.1.0-draft"},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "producing_system": {"enum": ["research-system", "learning-system"]},
+    "dataset_type": {"enum": ["OWNED_CHANNEL_DATASET", "MARKET_RESEARCH_DATASET"]},
+    "included_channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["studio_channel_id", "channel_classification"],
+        "properties": {
+          "studio_channel_id": {"type": "string", "minLength": 1},
+          "channel_classification": {"enum": ["OWNED_CHANNEL", "COMPETITOR_CHANNEL"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "source_classifications": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": ["OWNED_AUTHORIZED", "PUBLIC_YOUTUBE_DATA", "MANUAL_IMPORT", "DERIVED_TECHNICAL"]
+      },
+      "uniqueItems": true
+    },
+    "data_access_classification": {"enum": ["OWNED_AUTHORIZED", "PUBLIC", "MANUAL_IMPORT"]},
+    "data_categories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "collection_period": {"$ref": "#/$defs/date_range"},
+    "collected_at": {"type": "string", "format": "date-time"},
+    "data_date_range": {"$ref": "#/$defs/date_range"},
+    "record_schema_id": {"type": "string", "minLength": 1},
+    "file_count": {"type": "integer", "minimum": 0},
+    "row_count": {"type": "integer", "minimum": 0},
+    "completeness_status": {"enum": ["COMPLETE", "PARTIAL", "EMPTY"]},
+    "freshness_status": {"enum": ["CURRENT", "STALE", "EXPIRED", "UNKNOWN"]},
+    "missing_data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "status", "reason"],
+        "properties": {
+          "category": {"type": "string", "minLength": 1},
+          "status": {"enum": ["UNAVAILABLE", "UNSUPPORTED", "PERMISSION_DENIED", "NOT_COLLECTED"]},
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "collection_job_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "content_sha256": {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+    "integrity_status": {"enum": ["VERIFIED", "NOT_VERIFIED", "FAILED"]},
+    "data_status": {"enum": ["ACTIVE", "REVOKED", "DELETION_PENDING", "DELETED"]},
+    "parent_dataset_id": {"type": ["string", "null"], "minLength": 1}
+  },
+  "$defs": {
+    "date_range": {
+      "type": "object",
+      "required": ["start_date", "end_date"],
+      "properties": {
+        "start_date": {"type": "string", "format": "date"},
+        "end_date": {"type": "string", "format": "date"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

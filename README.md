@@ -1,6 +1,6 @@
 # YouTube Learning System
 
-Internal file-based MVP for importing post-publication analytics, calculating deterministic metrics, proposing evidence-backed diagnoses, approving learnings, and exporting the next Research Brief.
+Internal file-based MVP plus a bounded offline owner-data manager.
 
 ```powershell
 python -m youtube_learning_system status
@@ -12,10 +12,19 @@ database, scheduler, dashboard, Research System write access, or YouTube Auto
 integration. JSON is canonical; Markdown is for operator review. License status
 is internal-only until resolved.
 
+## Offline Owned Data Manager
+
+The [Owned Channel Data Manager](docs/OWNED_CHANNEL_DATA_MANAGER.md) registers
+owner-controlled channels, previews local JSON/CSV imports, creates immutable
+datasets with coverage, and exports a portable Owned Channel Data Pack. It runs
+locally at `http://127.0.0.1:8767` through the Studio Control launcher and makes
+no provider or network collection calls.
+
 ## Approved Future Data Roadmap
 
-Learning 0.1.0 remains the current implemented and frozen file-based MVP. Its
-deterministic CLI remains available as an optional compatibility capability.
+Learning 0.1.0's deterministic CLI remains an available compatibility
+capability. The offline manual-import data-manager slice is additive and does
+not call its diagnosis or learning-approval path.
 
 The documentation-only
 [Research and Learning Data Roadmap](../studio-control/docs/RESEARCH_LEARNING_DATA_ROADMAP.md)
@@ -23,6 +32,6 @@ assigns future owner-controlled channel connections, read-only authorization,
 owned-channel analytics, datasets, coverage, freshness, revocation, deletion,
 and export to Learning.
 
-That roadmap does not implement OAuth, collectors, APIs, UI, datasets, schemas,
-exports, migrations, or automatic Research write-back. Future milestones
-require separate execution authorization.
+The bounded offline slice does not complete the full milestone. OAuth,
+collectors, YouTube APIs, schedules, combined exports, and automatic Research
+write-back remain unimplemented and require separate authorization.
