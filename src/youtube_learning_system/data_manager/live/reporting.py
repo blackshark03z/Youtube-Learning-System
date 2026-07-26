@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -44,11 +44,22 @@ class ReportDownload:
     exact_response_bytes: bytes
     content_type: str | None = None
     content_encoding: str | None = None
+    protected_http_attempts: int = 1
+    token_refresh_requests: int = 0
+    auth_refresh_replays: int = 0
+    provider_retries: int = 0
 
 
 class ReportValidationError(ValueError):
     def __init__(self, code: str, summary: str):
         super().__init__(summary)
+        self.code = code
+        self.summary = summary
+
+
+class ReportingTransportError(ProviderError):
+    def __init__(self, code: str, summary: str, status: int | None = None):
+        super().__init__(summary, status=status)
         self.code = code
         self.summary = summary
 
@@ -82,6 +93,9 @@ class GoogleReportingProvider:
         self.connection_id = connection_id
         self.session = session or requests.Session()
         self.request_count = 0
+        self.budgeted_request_count = 0
+        self.logical_download_operations = 0
+        self.auth_refresh_replays = 0
         self.retry_count = 0
         self.request_limit: int | None = None
         self.oauth_request_count_at_start = getattr(oauth.transport, "request_count", 0)
@@ -93,6 +107,18 @@ class GoogleReportingProvider:
             - self.oauth_request_count_at_start
         )
 
+    @property
+    def protected_http_attempts(self) -> int:
+        return self.request_count
+
+    @property
+    def token_refresh_requests(self) -> int:
+        return self.oauth_request_count
+
+    @property
+    def provider_retries(self) -> int:
+        return self.retry_count
+
     def _request(
         self,
         method: str,
@@ -102,12 +128,45 @@ class GoogleReportingProvider:
         json_body: dict[str, Any] | None = None,
         stream: bool = False,
     ) -> requests.Response:
-        token = self.oauth.access_token(self.connection_id)
+        try:
+            token_accessor = getattr(self.oauth, "access_token_for_request", None)
+            token = (
+                token_accessor(self.connection_id)
+                if callable(token_accessor)
+                else self.oauth.access_token(self.connection_id)
+            )
+        except Exception:
+            raise ReportingTransportError(
+                "AUTH_REFRESH_FAILED",
+                "OAuth token refresh failed before the protected request.",
+            ) from None
         response = self._dispatch(method, url, token, params, json_body, stream)
         if response.status_code == 401:
             response.close()
-            token = self.oauth.refresh_access_token(self.connection_id)
-            response = self._dispatch(method, url, token, params, json_body, stream)
+            try:
+                token = self.oauth.refresh_access_token(self.connection_id)
+            except Exception:
+                raise ReportingTransportError(
+                    "AUTH_REFRESH_FAILED",
+                    "OAuth token refresh failed after an unauthorized response.",
+                    status=401,
+                ) from None
+            response = self._dispatch(
+                method,
+                url,
+                token,
+                params,
+                json_body,
+                stream,
+                auth_refresh_replay=True,
+            )
+            if response.status_code == 401:
+                response.close()
+                raise ReportingTransportError(
+                    "AUTH_REPLAY_UNAUTHORIZED",
+                    "The protected request remained unauthorized after one token refresh.",
+                    status=401,
+                )
         if response.status_code in {408, 429} or response.status_code >= 500:
             response.close()
             raise ProviderError(
@@ -139,10 +198,20 @@ class GoogleReportingProvider:
         params: dict[str, Any] | None,
         json_body: dict[str, Any] | None,
         stream: bool,
+        *,
+        auth_refresh_replay: bool = False,
     ) -> requests.Response:
-        if self.request_limit is not None and self.request_count >= self.request_limit:
+        if (
+            not auth_refresh_replay
+            and self.request_limit is not None
+            and self.budgeted_request_count >= self.request_limit
+        ):
             raise ValueError("Reporting request budget exhausted")
+        if not auth_refresh_replay:
+            self.budgeted_request_count += 1
         self.request_count += 1
+        if auth_refresh_replay:
+            self.auth_refresh_replays += 1
         return self.session.request(
             method,
             url,
@@ -219,6 +288,9 @@ class GoogleReportingProvider:
             or parsed.password is not None
         ):
             raise ValueError("Reporting download URL is not an official endpoint")
+        protected_before = self.protected_http_attempts
+        refresh_before = self.token_refresh_requests
+        replay_before = self.auth_refresh_replays
         response = self._request("GET", download_url, stream=True)
         try:
             exact_bytes = response.raw.read(decode_content=False)
@@ -226,6 +298,13 @@ class GoogleReportingProvider:
                 exact_response_bytes=exact_bytes,
                 content_type=response.headers.get("Content-Type"),
                 content_encoding=response.headers.get("Content-Encoding"),
+                protected_http_attempts=(
+                    self.protected_http_attempts - protected_before
+                ),
+                token_refresh_requests=(
+                    self.token_refresh_requests - refresh_before
+                ),
+                auth_refresh_replays=self.auth_refresh_replays - replay_before,
             )
         finally:
             response.close()
@@ -306,6 +385,7 @@ class ReportingService:
             "request_count": provider.request_count,
             "retry_count": getattr(provider, "retry_count", 0),
             "oauth_request_count": getattr(provider, "oauth_request_count", 0),
+            **self._provider_counter_values(provider),
         }
         path = self.root / "reporting_discovery" / f"{connection_id.replace(':', '_')}.json"
         write_json(path, result)
@@ -392,6 +472,8 @@ class ReportingService:
             "request_count": provider.request_count,
             "retry_count": getattr(provider, "retry_count", 0),
             "oauth_request_count": getattr(provider, "oauth_request_count", 0),
+            **self._provider_counter_values(provider),
+            "counter_history_complete": True,
             "polling_stopped": False,
             "created_at": timestamp,
             "updated_at": timestamp,
@@ -458,8 +540,7 @@ class ReportingService:
                 if error.unsupported
                 else "Reporting API availability check failed after bounded retries."
             )
-            state["request_count"] += provider.request_count
-            state["retry_count"] += getattr(provider, "retry_count", 0)
+            self._record_provider_counters(state, provider)
             state["updated_at"] = self._timestamp()
             write_json(state_path, state)
             return self._public_state(state)
@@ -481,12 +562,7 @@ class ReportingService:
             else "REPORT_AVAILABLE"
         )
         state["polling_stopped"] = False
-        state["request_count"] += provider.request_count
-        state["retry_count"] += getattr(provider, "retry_count", 0)
-        state["oauth_request_count"] = (
-            state.get("oauth_request_count", 0)
-            + getattr(provider, "oauth_request_count", 0)
-        )
+        self._record_provider_counters(state, provider)
         state["updated_at"] = self._timestamp()
         write_json(state_path, state)
         return self._public_state(state)
@@ -509,13 +585,35 @@ class ReportingService:
         state["updated_at"] = self._timestamp()
         write_json(state_path, state)
         completed = 0
-        for report in pending[:max_reports]:
+        for report in pending[:min(max_reports, request_budget)]:
             download: ReportDownload | None = None
+            operation_before = self._provider_counter_values(provider)
             try:
                 download = self._call(
                     provider,
                     request_budget,
                     lambda report=report: provider.download_report(report["download_url"]),
+                    logical_download=True,
+                )
+                operation_after = self._provider_counter_values(provider)
+                download = replace(
+                    download,
+                    protected_http_attempts=(
+                        operation_after["protected_http_attempts"]
+                        - operation_before["protected_http_attempts"]
+                    ),
+                    token_refresh_requests=(
+                        operation_after["token_refresh_requests"]
+                        - operation_before["token_refresh_requests"]
+                    ),
+                    auth_refresh_replays=(
+                        operation_after["auth_refresh_replays"]
+                        - operation_before["auth_refresh_replays"]
+                    ),
+                    provider_retries=(
+                        operation_after["provider_retries"]
+                        - operation_before["provider_retries"]
+                    ),
                 )
                 report_bytes = self._decode_and_validate_transport(download)
                 dataset = self._publish_report_dataset(
@@ -530,6 +628,9 @@ class ReportingService:
                 )
                 state["validation_rejection_count"] = (
                     int(state.get("validation_rejection_count", 0)) + 1
+                )
+                state["validation_rejections"] = (
+                    int(state.get("validation_rejections", 0)) + 1
                 )
                 report["status"] = "DOWNLOAD_REJECTED_VALIDATION"
                 report["failure_summary"] = error.summary
@@ -549,27 +650,24 @@ class ReportingService:
                     )
                 state["malformed_reports_rejected"] += 1
                 state["status"] = "PARTIAL"
-                state["request_count"] += provider.request_count
-                state["retry_count"] += getattr(provider, "retry_count", 0)
-                state["oauth_request_count"] = (
-                    state.get("oauth_request_count", 0)
-                    + getattr(provider, "oauth_request_count", 0)
-                )
+                self._record_provider_counters(state, provider)
                 state["updated_at"] = self._timestamp()
                 write_json(state_path, state)
                 return self._public_state(state)
             except (ProviderError, ValueError) as error:
                 report["status"] = "FAILED"
-                report["failure_summary"] = "Official report download or validation failed."
-                report["failure_reason_code"] = self._failure_reason_code(error)
+                report["failure_summary"] = (
+                    error.summary
+                    if isinstance(error, ReportingTransportError)
+                    else "Official report download failed before a complete body was available."
+                )
+                report["failure_reason_code"] = self._failure_reason_code(
+                    error,
+                    before_body=download is None,
+                )
                 report["retry_available"] = True
                 state["status"] = "PARTIAL"
-                state["request_count"] += provider.request_count
-                state["retry_count"] += getattr(provider, "retry_count", 0)
-                state["oauth_request_count"] = (
-                    state.get("oauth_request_count", 0)
-                    + getattr(provider, "oauth_request_count", 0)
-                )
+                self._record_provider_counters(state, provider)
                 state["updated_at"] = self._timestamp()
                 write_json(state_path, state)
                 return self._public_state(state)
@@ -591,12 +689,7 @@ class ReportingService:
             write_json(state_path, state)
         remaining = [item for item in state["reports"] if item["status"] != "DOWNLOADED"]
         state["status"] = "PARTIAL" if remaining else "COMPLETE"
-        state["request_count"] += provider.request_count
-        state["retry_count"] += getattr(provider, "retry_count", 0)
-        state["oauth_request_count"] = (
-            state.get("oauth_request_count", 0)
-            + getattr(provider, "oauth_request_count", 0)
-        )
+        self._record_provider_counters(state, provider)
         state["updated_at"] = self._timestamp()
         write_json(state_path, state)
         result = self._public_state(state)
@@ -849,8 +942,14 @@ class ReportingService:
             "schema_name": "youtube_reporting_execution",
             "schema_version": "1.0.0",
             "source_api": "YOUTUBE_REPORTING_API",
-            "request_count": 1,
-            "retry_count": 0,
+            "logical_download_operations": 1,
+            "protected_http_attempts": download.protected_http_attempts,
+            "token_refresh_requests": download.token_refresh_requests,
+            "auth_refresh_replays": download.auth_refresh_replays,
+            "provider_retries": download.provider_retries,
+            "validation_rejections": 0,
+            "request_count": download.protected_http_attempts,
+            "retry_count": download.provider_retries,
             "status": "COMPLETED",
             "completed_at": timestamp,
         }
@@ -892,14 +991,29 @@ class ReportingService:
         provider: ReportingProvider,
         request_budget: int,
         function: Callable[[], Any],
+        *,
+        logical_download: bool = False,
     ) -> Any:
         if request_budget < 1 or request_budget > 100:
             raise ValueError("request_budget must be between 1 and 100")
         setattr(provider, "request_limit", request_budget)
         attempt = 0
+        logical_recorded = False
         while True:
-            if provider.request_count >= request_budget:
+            budgeted_count = getattr(
+                provider,
+                "budgeted_request_count",
+                provider.request_count,
+            )
+            if budgeted_count >= request_budget:
                 raise ValueError("Reporting request budget exhausted")
+            if logical_download and not logical_recorded:
+                setattr(
+                    provider,
+                    "logical_download_operations",
+                    getattr(provider, "logical_download_operations", 0) + 1,
+                )
+                logical_recorded = True
             try:
                 return function()
             except ProviderError as error:
@@ -913,12 +1027,68 @@ class ReportingService:
                 )
                 self.sleep(2 ** (attempt - 1))
 
+    @staticmethod
+    def _provider_counter_values(provider: ReportingProvider) -> dict[str, int]:
+        protected_attempts = int(
+            getattr(provider, "protected_http_attempts", provider.request_count)
+        )
+        token_refreshes = int(
+            getattr(
+                provider,
+                "token_refresh_requests",
+                getattr(provider, "oauth_request_count", 0),
+            )
+        )
+        provider_retries = int(
+            getattr(provider, "provider_retries", getattr(provider, "retry_count", 0))
+        )
+        return {
+            "logical_download_operations": int(
+                getattr(provider, "logical_download_operations", 0)
+            ),
+            "protected_http_attempts": protected_attempts,
+            "token_refresh_requests": token_refreshes,
+            "auth_refresh_replays": int(
+                getattr(provider, "auth_refresh_replays", 0)
+            ),
+            "provider_retries": provider_retries,
+            "validation_rejections": 0,
+        }
+
+    def _record_provider_counters(
+        self,
+        state: dict[str, Any],
+        provider: ReportingProvider,
+    ) -> None:
+        counters = self._provider_counter_values(provider)
+        state["request_count"] += provider.request_count
+        state["retry_count"] += getattr(provider, "retry_count", 0)
+        state["oauth_request_count"] = (
+            state.get("oauth_request_count", 0)
+            + getattr(provider, "oauth_request_count", 0)
+        )
+        for name, value in counters.items():
+            if name == "validation_rejections":
+                continue
+            state[name] = int(state.get(name, 0)) + value
+
     def _load_state(self, reporting_job_id: str) -> tuple[Path, dict[str, Any]]:
         path = self._state_path(reporting_job_id)
         if not path.exists():
             raise ValueError("Reporting job was not found")
         state = read_json(path)
+        has_separate_counters = "protected_http_attempts" in state
         state.setdefault("validation_rejection_count", 0)
+        state.setdefault("logical_download_operations", 0)
+        state.setdefault("protected_http_attempts", 0)
+        state.setdefault("token_refresh_requests", 0)
+        state.setdefault("auth_refresh_replays", 0)
+        state.setdefault("provider_retries", 0)
+        state.setdefault(
+            "validation_rejections",
+            int(state.get("validation_rejection_count", 0)),
+        )
+        state.setdefault("counter_history_complete", has_separate_counters)
         for report in state.get("reports", []):
             report.setdefault("validation_rejection_count", 0)
             report.setdefault("retry_available", report.get("status") != "DOWNLOADED")
@@ -1084,9 +1254,17 @@ class ReportingService:
         }
 
     @staticmethod
-    def _failure_reason_code(error: Exception) -> str:
+    def _failure_reason_code(
+        error: Exception,
+        *,
+        before_body: bool = False,
+    ) -> str:
         if isinstance(error, ReportValidationError):
             return error.code
+        if isinstance(error, ReportingTransportError):
+            return error.code
+        if before_body:
+            return "DOWNLOAD_FAILED_BEFORE_BODY"
         if isinstance(error, ProviderError):
             return "PROVIDER_DOWNLOAD_FAILED"
         return "DOWNLOAD_OR_PUBLICATION_FAILED"
@@ -1136,6 +1314,22 @@ class ReportingService:
             "request_count": state["request_count"],
             "retry_count": state["retry_count"],
             "oauth_request_count": state.get("oauth_request_count", 0),
+            "logical_download_operations": state.get(
+                "logical_download_operations",
+                0,
+            ),
+            "protected_http_attempts": state.get(
+                "protected_http_attempts",
+                0,
+            ),
+            "token_refresh_requests": state.get("token_refresh_requests", 0),
+            "auth_refresh_replays": state.get("auth_refresh_replays", 0),
+            "provider_retries": state.get("provider_retries", 0),
+            "validation_rejections": state.get("validation_rejections", 0),
+            "counter_history_complete": state.get(
+                "counter_history_complete",
+                False,
+            ),
             "polling_stopped": state["polling_stopped"],
             "resumable": state["status"] == "PARTIAL",
             "created_at": state["created_at"],

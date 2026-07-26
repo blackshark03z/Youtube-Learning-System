@@ -163,6 +163,15 @@ function jobCard(job) {
   const failure = job.failure_summary
     ? `<p><strong>Collection note:</strong> ${escapeHtml(job.failure_summary)}</p>`
     : "";
+  const reportingCounters = job.collection_type === "REPORTING_API"
+    ? `<div><dt>Logical downloads</dt><dd>${Number(job.logical_download_operations || 0)}</dd></div>
+      <div><dt>Protected attempts</dt><dd>${Number(job.protected_http_attempts || 0)}</dd></div>
+      <div><dt>Token refreshes</dt><dd>${Number(job.token_refresh_requests || 0)}</dd></div>
+      <div><dt>Auth replays</dt><dd>${Number(job.auth_refresh_replays || 0)}</dd></div>
+      <div><dt>Provider retries</dt><dd>${Number(job.provider_retries || 0)}</dd></div>
+      <div><dt>Validation rejections</dt><dd>${Number(job.validation_rejections || 0)}</dd></div>`
+    : `<div><dt>Requests</dt><dd>${Number(job.request_count || 0)}</dd></div>
+      <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>`;
   const rejection = historyRejection
     ? `<dl class="job-facts rejection-facts">
         <div><dt>Download status</dt><dd>Download rejected during validation</dd></div>
@@ -185,8 +194,7 @@ function jobCard(job) {
       <div><dt>Categories</dt><dd>${escapeHtml((job.requested_categories || []).join(", ") || "Identity only")}</dd></div>
       <div><dt>Started</dt><dd>${escapeHtml(formatTimestamp(job.started_at))}</dd></div>
       <div><dt>Completed</dt><dd>${escapeHtml(formatTimestamp(job.completed_at))}</dd></div>
-      <div><dt>Requests</dt><dd>${Number(job.request_count || 0)}</dd></div>
-      <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>
+      ${reportingCounters}
     </dl>
     ${failure}
     ${rejection}
@@ -236,8 +244,12 @@ function reportingJobCard(job) {
       <div><dt>Reports</dt><dd>${Number(job.reports_downloaded)} downloaded / ${Number(job.reports_available)} available</dd></div>
       <div><dt>Status</dt><dd>${escapeHtml(humanizeEnum(job.status))}</dd></div>
       <div><dt>Next action</dt><dd>${escapeHtml(humanizeEnum(job.next_action))}</dd></div>
-      <div><dt>Requests</dt><dd>${Number(job.request_count || 0)}</dd></div>
-      <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>
+      <div><dt>Logical downloads</dt><dd>${Number(job.logical_download_operations || 0)}</dd></div>
+      <div><dt>Protected attempts</dt><dd>${Number(job.protected_http_attempts || 0)}</dd></div>
+      <div><dt>Token refreshes</dt><dd>${Number(job.token_refresh_requests || 0)}</dd></div>
+      <div><dt>Auth replays</dt><dd>${Number(job.auth_refresh_replays || 0)}</dd></div>
+      <div><dt>Provider retries</dt><dd>${Number(job.provider_retries || 0)}</dd></div>
+      <div><dt>Validation rejections</dt><dd>${Number(job.validation_rejections || 0)}</dd></div>
     </dl>
     ${rejectionPanel}
     <div class="card-actions">${action}

@@ -97,6 +97,15 @@ up to the configured diagnostic byte limit. No dataset or successful source
 descriptor is created. A new download requires an explicit owner-triggered
 retry; quarantine files are never included in normal data-pack exports.
 
+Reporting download authorization is counted separately from report selection.
+One logical report operation may issue one protected request and, after one
+HTTP 401, one token refresh plus one replay of that same report request. A
+second 401 stops as resumable without another refresh or replay. Checkpoints
+expose logical downloads, protected attempts, token refreshes, auth replays,
+provider retries, and validation rejections without storing credentials or
+authorization headers. Historical jobs keep their original aggregate counters
+and mark the newer split-counter history as incomplete.
+
 ## Accepted Input
 
 Daily-metrics CSV requires:

@@ -604,6 +604,25 @@ class DataManagerService:
                 ),
                 "request_count": int(state.get("request_count", 0)),
                 "retry_count": int(state.get("retry_count", 0)),
+                "logical_download_operations": int(
+                    state.get("logical_download_operations", 0)
+                ),
+                "protected_http_attempts": int(
+                    state.get("protected_http_attempts", 0)
+                ),
+                "token_refresh_requests": int(
+                    state.get("token_refresh_requests", 0)
+                ),
+                "auth_refresh_replays": int(
+                    state.get("auth_refresh_replays", 0)
+                ),
+                "provider_retries": int(state.get("provider_retries", 0)),
+                "validation_rejections": int(
+                    state.get(
+                        "validation_rejections",
+                        state.get("validation_rejection_count", 0),
+                    )
+                ),
                 "result_dataset": {
                     "dataset_id": result_ids[-1] if result_ids else None,
                     "exists": bool(
@@ -637,6 +656,9 @@ class DataManagerService:
                     "reports_downloaded": len(result_ids),
                     "validation_rejection_count": int(
                         state.get("validation_rejection_count", 0)
+                    ),
+                    "counter_history_complete": bool(
+                        state.get("counter_history_complete", False)
                     ),
                     "latest_rejection": latest_rejection,
                     "next_action": (

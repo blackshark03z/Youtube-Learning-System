@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -146,6 +146,19 @@ class OAuthService:
 
     def _timestamp(self) -> str:
         return utc_iso(self.now())
+
+    def _with_expiry_metadata(self, tokens: dict[str, Any]) -> dict[str, Any]:
+        stored = dict(tokens)
+        try:
+            expires_in = int(stored.get("expires_in", 0))
+        except (TypeError, ValueError):
+            return stored
+        if expires_in <= 0:
+            return stored
+        acquired_at = self.now()
+        stored["acquired_at"] = utc_iso(acquired_at)
+        stored["expires_at"] = utc_iso(acquired_at + timedelta(seconds=expires_in))
+        return stored
 
     @staticmethod
     def _validate_endpoint(value: Any, allowed: set[tuple[str, str]]) -> None:
@@ -306,7 +319,7 @@ class OAuthService:
             raise ValueError("Google did not return a refresh token; reconnect with consent")
         connection_id = stable_id("oauth_connection", secrets.token_urlsafe(24))
         target = TOKEN_TARGET_PREFIX + connection_id.replace(":", "_")
-        self.store.set_json(target, tokens)
+        self.store.set_json(target, self._with_expiry_metadata(tokens))
         timestamp = self._timestamp()
         connections = self._connections()
         connections["connections"].append({
@@ -349,6 +362,31 @@ class OAuthService:
             raise ValueError("OAuth token is unavailable; reconnect required")
         return str(tokens["access_token"])
 
+    def access_token_for_request(
+        self,
+        connection_id: str,
+        refresh_window_seconds: int = 60,
+    ) -> str:
+        connection = self.connection(connection_id)
+        if connection["status"] != "ACTIVE":
+            raise ValueError("OAuth connection is not active")
+        tokens = self.store.get_json(connection["credential_reference"])
+        if not tokens or not tokens.get("access_token"):
+            raise ValueError("OAuth token is unavailable; reconnect required")
+        expires_at = tokens.get("expires_at")
+        if isinstance(expires_at, str):
+            try:
+                expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            except ValueError:
+                expiry = None
+            if (
+                expiry is not None
+                and expiry.tzinfo is not None
+                and expiry <= self.now() + timedelta(seconds=refresh_window_seconds)
+            ):
+                return self.refresh_access_token(connection_id)
+        return str(tokens["access_token"])
+
     def refresh_access_token(self, connection_id: str) -> str:
         connection = self.connection(connection_id)
         tokens = self.store.get_json(connection["credential_reference"])
@@ -357,6 +395,7 @@ class OAuthService:
             raise ValueError("OAuth refresh material is unavailable; reconnect required")
         refreshed = self.transport.refresh(config, str(tokens["refresh_token"]))
         refreshed.setdefault("refresh_token", tokens["refresh_token"])
+        refreshed = self._with_expiry_metadata(refreshed)
         self.store.set_json(connection["credential_reference"], refreshed)
         return str(refreshed["access_token"])
 

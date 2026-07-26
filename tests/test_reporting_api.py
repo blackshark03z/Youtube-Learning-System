@@ -6,13 +6,16 @@ import json
 import threading
 import urllib.request
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from youtube_learning_system.common import stable_id
-from youtube_learning_system.data_manager.live.oauth import OAuthService
+from youtube_learning_system.data_manager.live.oauth import (
+    OAUTH_CLIENT_TARGET,
+    OAuthService,
+)
 from youtube_learning_system.data_manager.live.provider import ProviderError
 from youtube_learning_system.data_manager.live.reporting import (
     GoogleReportingProvider,
@@ -166,6 +169,53 @@ class TinyTargetedProvider:
         }
 
 
+class FakeOAuthRefreshTransport:
+    def __init__(self, error: Exception | None = None):
+        self.request_count = 0
+        self.error = error
+
+    def refresh(self, _config, _refresh_token):
+        self.request_count += 1
+        if self.error is not None:
+            raise self.error
+        return {
+            "access_token": "SYNTHETIC_REFRESHED_ACCESS_TOKEN",
+            "expires_in": 3600,
+        }
+
+
+class ScriptedRawBody:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def read(self, decode_content=False):
+        assert decode_content is False
+        return self.body
+
+
+class ScriptedReportingResponse:
+    def __init__(self, status_code: int, body: bytes = b""):
+        self.status_code = status_code
+        self.raw = ScriptedRawBody(body)
+        self.headers = {"Content-Type": "text/csv; charset=utf-8"}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class ScriptedReportingSession:
+    def __init__(self, responses: list[ScriptedReportingResponse]):
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def request(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url, **kwargs})
+        if not self.responses:
+            raise AssertionError("unexpected protected HTTP attempt")
+        return self.responses.pop(0)
+
+
 def setup_reporting(
     tmp_path: Path,
     scopes: list[str] | None = None,
@@ -269,6 +319,72 @@ def valid_csv(label: str = "quoted, \"Unicode Việt\"") -> bytes:
     ).encode("utf-8")
 
 
+def setup_scripted_download(
+    tmp_path: Path,
+    responses: list[ScriptedReportingResponse],
+    *,
+    expired_token: bool = False,
+    refresh_error: Exception | None = None,
+    reports: list[dict] | None = None,
+):
+    manager, oauth, backend, fixture_service, studio_channel_id = setup_reporting(
+        tmp_path
+    )
+    created = create_job(fixture_service, studio_channel_id)
+    backend.reports_pages = [{"reports": reports or [report("report-one")]}]
+    fixture_service.refresh_availability(created["reporting_job_id"])
+
+    transport = FakeOAuthRefreshTransport(refresh_error)
+    oauth.transport = transport
+    oauth.store.set_json(OAUTH_CLIENT_TARGET, {
+        "client_id": "synthetic.apps.googleusercontent.com",
+        "client_secret": "SYNTHETIC_CLIENT_SECRET",
+    })
+    token_reference = oauth.connection(CONNECTION_ID)["credential_reference"]
+    expires_at = (
+        NOW - timedelta(seconds=1)
+        if expired_token
+        else NOW + timedelta(hours=1)
+    )
+    oauth.store.set_json(token_reference, {
+        "access_token": "SYNTHETIC_ACCESS_TOKEN",
+        "refresh_token": "SYNTHETIC_REFRESH_TOKEN",
+        "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
+    })
+
+    state_path = fixture_service._state_path(created["reporting_job_id"])
+    state = read_json(state_path)
+    for name in (
+        "request_count",
+        "retry_count",
+        "oauth_request_count",
+        "logical_download_operations",
+        "protected_http_attempts",
+        "token_refresh_requests",
+        "auth_refresh_replays",
+        "provider_retries",
+        "validation_rejections",
+        "validation_rejection_count",
+    ):
+        state[name] = 0
+    state["counter_history_complete"] = True
+    write_json(state_path, state)
+
+    session = ScriptedReportingSession(responses)
+    service = ReportingService(
+        manager,
+        oauth,
+        lambda connection_id: GoogleReportingProvider(
+            oauth,
+            connection_id,
+            session=session,
+        ),
+        now=lambda: NOW,
+        sleep=lambda _seconds: None,
+    )
+    return manager, oauth, service, session, transport, created["reporting_job_id"]
+
+
 def test_google_adapter_preserves_exact_wire_bytes_and_safe_transport_metadata() -> None:
     exact_bytes = gzip.compress(valid_csv("wire-bytes"))
 
@@ -330,6 +446,286 @@ def test_google_adapter_preserves_exact_wire_bytes_and_safe_transport_metadata()
     assert session.response.raw.decode_content_values == [False]
     assert session.response.closed is True
     assert provider.request_count == 1
+
+
+def test_reporting_download_with_fresh_token_uses_one_protected_attempt(
+    tmp_path: Path,
+) -> None:
+    manager, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [ScriptedReportingResponse(200, valid_csv("fresh-token"))],
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["logical_download_operations"] == 1
+    assert result["protected_http_attempts"] == 1
+    assert result["token_refresh_requests"] == 0
+    assert result["auth_refresh_replays"] == 0
+    assert result["provider_retries"] == 0
+    assert result["reports_downloaded"] == 1
+    assert len(session.calls) == 1
+    assert transport.request_count == 0
+    dataset_id = result["dataset_ids"][0]
+    execution = read_json(
+        manager.root
+        / "datasets"
+        / dataset_id.replace(":", "_")
+        / "reporting_execution.json"
+    )
+    assert execution["protected_http_attempts"] == 1
+    assert execution["token_refresh_requests"] == 0
+
+
+def test_reporting_download_proactively_refreshes_reliably_expired_token(
+    tmp_path: Path,
+) -> None:
+    _, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [ScriptedReportingResponse(200, valid_csv("proactive-refresh"))],
+        expired_token=True,
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["logical_download_operations"] == 1
+    assert result["protected_http_attempts"] == 1
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 0
+    assert len(session.calls) == 1
+    assert transport.request_count == 1
+
+
+def test_reporting_401_refresh_replay_stays_in_one_logical_budget_and_publishes_once(
+    tmp_path: Path,
+) -> None:
+    manager, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [
+            ScriptedReportingResponse(401),
+            ScriptedReportingResponse(200, valid_csv("auth-replay")),
+        ],
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["logical_download_operations"] == 1
+    assert result["protected_http_attempts"] == 2
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 1
+    assert result["provider_retries"] == 0
+    assert result["validation_rejections"] == 0
+    assert result["reports_downloaded"] == 1
+    assert len(result["dataset_ids"]) == 1
+    assert len(session.calls) == 2
+    assert transport.request_count == 1
+    first, replay = session.calls
+    for field in ("method", "url", "params", "json", "stream"):
+        assert replay[field] == first[field]
+    assert first["headers"] != replay["headers"]
+
+    dataset_id = result["dataset_ids"][0]
+    dataset_root = manager.root / "datasets" / dataset_id.replace(":", "_")
+    execution = read_json(dataset_root / "reporting_execution.json")
+    assert execution["logical_download_operations"] == 1
+    assert execution["protected_http_attempts"] == 2
+    assert execution["token_refresh_requests"] == 1
+    assert execution["auth_refresh_replays"] == 1
+    before = {
+        path.relative_to(dataset_root): path.read_bytes()
+        for path in dataset_root.rglob("*")
+        if path.is_file()
+    }
+
+    repeated = service.download_available(job_id, max_reports=1, request_budget=1)
+    after = {
+        path.relative_to(dataset_root): path.read_bytes()
+        for path in dataset_root.rglob("*")
+        if path.is_file()
+    }
+    assert repeated["dataset_ids"] == result["dataset_ids"]
+    assert before == after
+    assert len(session.calls) == 2
+
+    serialized = b"\n".join(
+        path.read_bytes() for path in manager.root.rglob("*") if path.is_file()
+    )
+    for secret in (
+        b"SYNTHETIC_ACCESS_TOKEN",
+        b"SYNTHETIC_REFRESHED_ACCESS_TOKEN",
+        b"SYNTHETIC_REFRESH_TOKEN",
+        b"SYNTHETIC_CLIENT_SECRET",
+        b"Authorization",
+    ):
+        assert secret not in serialized
+
+
+def test_reporting_401_replay_401_stops_without_dataset_or_second_refresh(
+    tmp_path: Path,
+) -> None:
+    manager, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [ScriptedReportingResponse(401), ScriptedReportingResponse(401)],
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["status"] == "PARTIAL"
+    assert result["resumable"] is True
+    assert result["logical_download_operations"] == 1
+    assert result["protected_http_attempts"] == 2
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 1
+    assert result["reports_downloaded"] == 0
+    assert result["reports"][0]["failure_reason_code"] == "AUTH_REPLAY_UNAUTHORIZED"
+    assert not any((manager.root / "reporting_rejections").glob("*"))
+    assert len(session.calls) == 2
+    assert transport.request_count == 1
+
+
+def test_reporting_refresh_failure_stops_before_replay_with_safe_failure(
+    tmp_path: Path,
+) -> None:
+    _, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [ScriptedReportingResponse(401)],
+        refresh_error=ValueError("SYNTHETIC_REFRESH_TOKEN leaked detail"),
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["status"] == "PARTIAL"
+    assert result["protected_http_attempts"] == 1
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 0
+    assert result["reports_downloaded"] == 0
+    assert result["reports"][0]["failure_reason_code"] == "AUTH_REFRESH_FAILED"
+    assert "SYNTHETIC" not in json.dumps(result)
+    assert len(session.calls) == 1
+    assert transport.request_count == 1
+
+
+def test_reporting_budget_one_never_selects_a_second_report(
+    tmp_path: Path,
+) -> None:
+    _, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [
+            ScriptedReportingResponse(401),
+            ScriptedReportingResponse(200, valid_csv("first-only")),
+        ],
+        reports=[report("report-one"), report("report-two")],
+    )
+
+    result = service.download_available(job_id, max_reports=2, request_budget=1)
+
+    assert result["logical_download_operations"] == 1
+    assert result["protected_http_attempts"] == 2
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 1
+    assert result["reports_downloaded"] == 1
+    assert [item["status"] for item in result["reports"]].count("AVAILABLE") == 1
+    assert len(session.calls) == 2
+    assert transport.request_count == 1
+
+
+def test_non_auth_provider_retry_remains_bounded_inside_one_logical_download(
+    tmp_path: Path,
+) -> None:
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    item = report("retryable-download")
+    backend.reports_pages = [{"reports": [item]}]
+    backend.downloads[item["downloadUrl"]] = ProviderError(
+        "temporary",
+        503,
+        retryable=True,
+    )
+    service.refresh_availability(job["reporting_job_id"])
+
+    result = service.download_available(
+        job["reporting_job_id"],
+        max_reports=1,
+        request_budget=2,
+    )
+
+    assert result["reports_downloaded"] == 1
+    assert result["logical_download_operations"] == 1
+    assert result["provider_retries"] == 1
+    assert result["auth_refresh_replays"] == 0
+    download_calls = [
+        call for call in backend.calls if call[0] == "download_report"
+    ]
+    assert len(download_calls) == 2
+    execution = read_json(
+        manager.root
+        / "datasets"
+        / result["dataset_ids"][0].replace(":", "_")
+        / "reporting_execution.json"
+    )
+    assert execution["protected_http_attempts"] == 2
+    assert execution["provider_retries"] == 1
+
+
+def test_historical_reporting_state_does_not_fabricate_separate_counters(
+    tmp_path: Path,
+) -> None:
+    _, _, _, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    state_path = service._state_path(job["reporting_job_id"])
+    state = read_json(state_path)
+    for name in (
+        "logical_download_operations",
+        "protected_http_attempts",
+        "token_refresh_requests",
+        "auth_refresh_replays",
+        "provider_retries",
+        "validation_rejections",
+        "counter_history_complete",
+    ):
+        state.pop(name, None)
+    state["request_count"] = 4
+    state["oauth_request_count"] = 1
+    write_json(state_path, state)
+    before = state_path.read_bytes()
+
+    result = service.list_jobs()[0]
+
+    assert result["request_count"] == 4
+    assert result["oauth_request_count"] == 1
+    assert result["protected_http_attempts"] == 0
+    assert result["token_refresh_requests"] == 0
+    assert result["counter_history_complete"] is False
+    assert state_path.read_bytes() == before
+
+
+def test_reporting_validation_rejection_after_auth_replay_uses_quarantine(
+    tmp_path: Path,
+) -> None:
+    manager, _, service, session, transport, job_id = setup_scripted_download(
+        tmp_path,
+        [
+            ScriptedReportingResponse(401),
+            ScriptedReportingResponse(
+                200,
+                b"date,channel_id,views\r\n2026-07-25,WRONG_CHANNEL,1\r\n",
+            ),
+        ],
+    )
+
+    result = service.download_available(job_id, max_reports=1, request_budget=1)
+
+    assert result["reports_downloaded"] == 0
+    assert result["protected_http_attempts"] == 2
+    assert result["token_refresh_requests"] == 1
+    assert result["auth_refresh_replays"] == 1
+    assert result["validation_rejections"] == 1
+    assert result["reports"][0]["status"] == "DOWNLOAD_REJECTED_VALIDATION"
+    assert result["reports"][0]["rejection_recorded"] is True
+    assert not any((manager.root / "datasets").glob("*"))
+    assert len(list((manager.root / "reporting_rejections").glob("*/*"))) == 1
+    assert len(session.calls) == 2
+    assert transport.request_count == 1
 
 
 def test_discovery_filters_monetary_cms_and_system_managed_types(tmp_path: Path) -> None:
@@ -696,6 +1092,7 @@ def test_failed_download_is_checkpointed_and_resumes_without_duplicate_job(
     partial = service.download_available(job["reporting_job_id"])
     assert partial["status"] == "PARTIAL"
     assert partial["next_action"] == "RESUME_DOWNLOAD"
+    assert partial["reports"][0]["failure_reason_code"] == "DOWNLOAD_FAILED_BEFORE_BODY"
     resumed = service.download_available(job["reporting_job_id"])
     assert resumed["status"] == "COMPLETE"
     assert len(resumed["dataset_ids"]) == 1
@@ -801,6 +1198,15 @@ def test_reporting_http_and_owner_ui_use_safe_canonical_boundaries(tmp_path: Pat
         })
         jobs = call("/api/reporting/jobs")["jobs"]
         assert jobs[0]["reporting_job_id"] == created["reporting_job_id"]
+        for counter in (
+            "logical_download_operations",
+            "protected_http_attempts",
+            "token_refresh_requests",
+            "auth_refresh_replays",
+            "provider_retries",
+            "validation_rejections",
+        ):
+            assert counter in jobs[0]
         serialized = json.dumps(jobs)
         assert "downloadUrl" not in serialized
         assert "SYNTHETIC_ACCESS_TOKEN" not in serialized
@@ -905,6 +1311,15 @@ def test_reporting_job_history_is_responsive_and_console_clean(tmp_path: Path) -
             assert card.get_by_text("Download rejected during validation", exact=True).is_visible()
             assert card.get_by_text("OFFICIAL_ERROR_PAYLOAD", exact=True).is_visible()
             assert card.get_by_text("Yes", exact=True).is_visible()
+            for label in (
+                "Logical downloads",
+                "Protected attempts",
+                "Token refreshes",
+                "Auth replays",
+                "Provider retries",
+                "Validation rejections",
+            ):
+                assert card.get_by_text(label, exact=True).is_visible()
             assert card.get_by_role("button", name="Resume download", exact=True).is_visible()
             desktop = page.evaluate("() => ({scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth})")
             assert desktop["scroll"] <= desktop["client"]
