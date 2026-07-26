@@ -1,8 +1,8 @@
 # Owned Channel Data Manager
 
-Status: `LIVE_ACQUISITION_CORE_IMPLEMENTED`
+Status: `REPORTING_API_BULK_IMPLEMENTED_LIVE_DOWNLOAD_VALIDATION_PENDING`
 
-The Learning-owned data manager provides two bounded owner flows:
+The Learning-owned data manager provides three bounded owner flows:
 
 1. Register a channel controlled by the owner.
 2. Select that channel and preview a local `analytics_snapshot/1.0.0` JSON,
@@ -18,6 +18,9 @@ The Learning-owned data manager provides two bounded owner flows:
 7. Estimate and run one bounded read-only collection using YouTube Data API v3
    and targeted YouTube Analytics reports. Checkpoints support a bounded
    resume after quota exhaustion or an unavailable report.
+8. Discover official non-monetary YouTube Reporting API report types, create
+   or reuse one owner-triggered remote job, refresh availability, and download
+   available reports into immutable dataset revisions.
 
 Run the Learning UI through Studio Control:
 
@@ -66,9 +69,33 @@ The supported live collection boundary is intentionally narrow:
 - immutable `OWNED_AUTHORIZED` datasets, coverage, checkpoint, lineage, and
   secret-free Owned Channel Data Pack export.
 
-Reporting API bulk jobs, competitor collection, scheduler/queue execution,
-captions, comments, media download, embedded analysis, Research writeback,
-combined exports, and write operations remain outside this slice.
+Competitor collection, scheduler/queue execution, captions, comments, media
+download, embedded analysis, Research writeback, combined exports, and write
+operations remain outside this slice.
+
+## Reporting API Bulk
+
+The Reporting boundary reuses the active read-only
+`yt-analytics.readonly` scope. It never requests monetary scope, service-account
+access, CMS/content-owner behavior, or a broader consent flow. Report types are
+discovered from the authorized account and filtered to non-monetary channel
+and playlist reports; owners never enter remote type, job, or report IDs.
+
+Remote jobs are reused by connection/channel/report type. Availability refresh
+is bounded and owner-triggered, with no scheduler. A job with no report remains
+`WAITING_FOR_REPORT` and creates no dataset. Downloads preserve official CSV
+bytes, validate logical records plus channel/date identity, checkpoint partial
+work, retain the newest backfill for one reporting period, and create immutable
+parent-linked revisions. Rejected CSV is preserved in a sanitized local
+rejection record and never published as a dataset.
+
+When transport decoding, format validation, strict CSV parsing, or identity/date
+validation rejects a completed download, the manager writes a bounded
+quarantine record under the configured Learning runtime. It records the exact
+response hash and size, safe transport metadata, failure code, retry state, and
+up to the configured diagnostic byte limit. No dataset or successful source
+descriptor is created. A new download requires an explicit owner-triggered
+retry; quarantine files are never included in normal data-pack exports.
 
 ## Accepted Input
 
@@ -102,10 +129,12 @@ The ZIP contains:
 - `videos.csv`
 - `missing_data.csv`
 - `daily_metrics.csv`
+- `source_api_index.json`
+- `bulk_reports/REPORT_TYPE/REPORT_ID.csv` when Reporting datasets are selected
 
-The guide requires external analysis to separate observations, hypotheses, and
-recommendations. External analysis is unverified and cannot approve a win or
-write automatically to Research.
+The guide limits use to factual observed evidence and explicit data boundaries.
+It forbids diagnosis, win classification, recommendations, and automatic
+Research writeback.
 
 Portable CSV descriptors count logical records with CSV parsing, so quoted
 commas, escaped quotes, Unicode, and embedded newlines do not inflate row
@@ -114,7 +143,6 @@ export publication.
 
 ## Explicitly Not Implemented
 
-- YouTube Reporting API bulk jobs
 - queues, workers, or schedulers
 - competitor data
 - diagnosis, win classification, or AI analysis in the data manager

@@ -251,7 +251,7 @@ def test_two_channel_export_has_required_files_valid_checksums_and_lineage(tmp_p
         assert names == {
             "manifest.json", "README.md", "AI_ANALYSIS_GUIDE.md", "data_dictionary.csv",
             "coverage_report.json", "checksums.sha256", "channels.csv", "videos.csv",
-            "missing_data.csv", "daily_metrics.csv",
+            "missing_data.csv", "daily_metrics.csv", "source_api_index.json",
         }
         manifest = json.loads(archive.read("manifest.json"))
         manager.contracts.validate("export_manifest", manifest)

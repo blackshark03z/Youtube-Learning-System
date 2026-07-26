@@ -68,8 +68,10 @@ class OAuthTransport(Protocol):
 class RequestsOAuthTransport:
     def __init__(self, session: requests.Session | None = None):
         self.session = session or requests.Session()
+        self.request_count = 0
 
     def exchange_code(self, config: dict[str, Any], form: dict[str, str]) -> dict[str, Any]:
+        self.request_count += 1
         response = self.session.post(
             TOKEN_ENDPOINT,
             data={**form, "client_id": config["client_id"], "client_secret": config.get("client_secret", "")},
@@ -83,11 +85,13 @@ class RequestsOAuthTransport:
         return payload
 
     def revoke(self, token: str) -> None:
+        self.request_count += 1
         response = self.session.post(REVOKE_ENDPOINT, params={"token": token}, timeout=20)
         if response.status_code not in {200, 400}:
             raise ValueError("Google OAuth revocation failed")
 
     def refresh(self, config: dict[str, Any], refresh_token: str) -> dict[str, Any]:
+        self.request_count += 1
         response = self.session.post(
             TOKEN_ENDPOINT,
             data={

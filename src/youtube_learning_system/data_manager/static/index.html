@@ -12,7 +12,7 @@
       <strong>Learning System</strong>
       <span>Owned Channel Data</span>
     </div>
-    <span class="mode">Manual import + bounded live</span>
+    <span class="mode">Manual + targeted + bulk</span>
   </header>
   <div class="shell">
     <nav class="sidebar" aria-label="Data manager">
@@ -24,6 +24,7 @@
       <button class="nav-button" data-view="export">Export</button>
       <button class="nav-button" data-view="connections">Connections</button>
       <button class="nav-button" data-view="live">Live Acquisition</button>
+      <button class="nav-button" data-view="reporting">Bulk Reporting</button>
     </nav>
     <main id="main-content" tabindex="-1">
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
@@ -139,6 +140,28 @@
           <div class="form-actions"><button id="estimate-live">Estimate requests</button><button class="primary" id="start-live">Start bounded collection</button></div>
           <div id="live-result" class="detail-panel" hidden></div>
         </div>
+      </section>
+
+      <section class="view" id="view-reporting">
+        <div class="section-heading"><div><h1>Bulk Reporting</h1><p>Owner-triggered official YouTube Reporting jobs and immutable bulk report datasets.</p></div></div>
+        <div class="detail-panel reporting-setup">
+          <h2>Supported reports</h2>
+          <div class="form-grid">
+            <label>Connected account<select id="reporting-connection"></select></label>
+            <label>Authorized channel<select id="reporting-channel"></select></label>
+            <label>Start date<input id="reporting-start-date" type="date" required></label>
+            <label>End date<input id="reporting-end-date" type="date" required></label>
+            <label class="wide">Official report type<select id="reporting-type"><option value="">Discover supported reports first</option></select></label>
+            <label>Request budget<input id="reporting-budget" type="number" min="1" max="100" value="10"></label>
+          </div>
+          <div class="form-actions">
+            <button id="discover-report-types">Discover supported reports</button>
+            <button class="primary" id="create-reporting-job">Create or reuse job</button>
+          </div>
+          <p class="meta">Non-monetary channel reports only. Reports can take 24-48 hours to become available.</p>
+        </div>
+        <h2>Reporting jobs</h2>
+        <div class="card-grid" id="reporting-job-list"></div>
       </section>
     </main>
   </div>

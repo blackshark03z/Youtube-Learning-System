@@ -5,6 +5,8 @@ const state = {
   datasets: [],
   jobs: [],
   connections: [],
+  reportingTypes: [],
+  reportingJobs: [],
   oauthStatus: { configured: false },
   discovered: [],
   liveJobContext: null,
@@ -109,13 +111,23 @@ function render() {
       <button data-revoke-connection="${escapeHtml(item.connection_id)}">Revoke Google access</button></div>
     </article>`).join("") : "<p>No Google connections are stored.</p>";
   const activeConnections = state.connections.filter((item) => item.status === "ACTIVE");
-  byId("live-connection").innerHTML = activeConnections.length
+  const connectionOptions = activeConnections.length
     ? activeConnections.map((item) => `<option value="${escapeHtml(item.connection_id)}">Connected account (${escapeHtml(item.status)})</option>`).join("")
     : '<option value="">Connect an account first</option>';
+  byId("live-connection").innerHTML = connectionOptions;
+  byId("reporting-connection").innerHTML = connectionOptions;
   const liveChannels = state.channels.filter((item) => item.live_connection_id);
-  byId("live-channel").innerHTML = liveChannels.length
+  const liveChannelOptions = liveChannels.length
     ? liveChannels.map((item) => `<option value="${escapeHtml(item.channel.studio_channel_id)}">${escapeHtml(item.channel.display_name)}</option>`).join("")
     : '<option value="">Register an authorized channel first</option>';
+  byId("live-channel").innerHTML = liveChannelOptions;
+  byId("reporting-channel").innerHTML = liveChannelOptions;
+  byId("reporting-type").innerHTML = state.reportingTypes.length
+    ? state.reportingTypes.map((item) => `<option value="${escapeHtml(item.report_type_id)}">${escapeHtml(item.name)}</option>`).join("")
+    : '<option value="">Discover supported reports first</option>';
+  byId("reporting-job-list").innerHTML = state.reportingJobs.length
+    ? state.reportingJobs.map(reportingJobCard).join("")
+    : "<p>No Reporting API jobs are registered yet.</p>";
   byId("discovered-channel-list").innerHTML = state.discovered.length ? state.discovered.map((item) => `
     <label class="selection-row"><input type="checkbox" name="discovered_channel_id" value="${escapeHtml(item.channel_id)}">
       <span><strong>${escapeHtml(item.display_name)}</strong><br>
@@ -139,6 +151,7 @@ function datasetCard(item) {
 
 function jobCard(job) {
   const result = job.result_dataset || {};
+  const historyRejection = job.reporting_summary?.latest_rejection;
   const resultAction = result.dataset_id && result.exists
     ? `<button data-view-dataset="${escapeHtml(result.dataset_id)}">View dataset</button>`
     : '<span class="meta">Result dataset unavailable</span>';
@@ -150,9 +163,21 @@ function jobCard(job) {
   const failure = job.failure_summary
     ? `<p><strong>Collection note:</strong> ${escapeHtml(job.failure_summary)}</p>`
     : "";
+  const rejection = historyRejection
+    ? `<dl class="job-facts rejection-facts">
+        <div><dt>Download status</dt><dd>Download rejected during validation</dd></div>
+        <div><dt>Failure code</dt><dd>${escapeHtml(historyRejection.failure_code)}</dd></div>
+        <div><dt>Diagnostic bytes</dt><dd>${Number(historyRejection.response_byte_size)}</dd></div>
+        <div><dt>Retry available</dt><dd>${historyRejection.retryable ? "Yes" : "No"}</dd></div>
+      </dl>`
+    : "";
   return `<article class="card job-card" data-job-card>
     <h3>${escapeHtml(job.channel.display_name)}</h3>
-    <span class="badge">${escapeHtml(job.collection_type === "LIVE" ? "Live" : "Manual import")}</span>
+    <span class="badge">${escapeHtml(
+      job.collection_type === "LIVE" ? "Live"
+        : job.collection_type === "REPORTING_API" ? "Bulk reporting"
+          : "Manual import"
+    )}</span>
     <span class="badge">${escapeHtml(humanizeEnum(job.status))}</span>
     ${resumable}
     <dl class="job-facts">
@@ -164,6 +189,7 @@ function jobCard(job) {
       <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>
     </dl>
     ${failure}
+    ${rejection}
     <div class="card-actions">${resultAction}</div>
     <details class="audit-details"><summary>Audit details</summary>
       <span class="machine-value" title="${escapeHtml(job.technical_job_id)}">${escapeHtml(job.technical_job_id)}</span>
@@ -172,19 +198,75 @@ function jobCard(job) {
   </article>`;
 }
 
+function reportingJobCard(job) {
+  const rejectedReports = (job.reports || []).filter((item) => item.latest_rejection);
+  const rejectedReport = rejectedReports.sort(
+    (a, b) => String(b.latest_rejection.attempted_at).localeCompare(String(a.latest_rejection.attempted_at))
+  )[0];
+  const rejection = rejectedReport?.latest_rejection;
+  const rejectionPanel = rejection
+    ? `<div class="detail-panel rejection-panel" data-reporting-rejection>
+        <h4>Download rejected during validation</h4>
+        <p>${escapeHtml(rejection.failure_summary)}</p>
+        <dl class="job-facts">
+          <div><dt>Report period</dt><dd>${escapeHtml(String(rejectedReport.start_time || "").slice(0, 10) || "Not provided")} to ${escapeHtml(String(rejectedReport.end_time || "").slice(0, 10) || "Not provided")}</dd></div>
+          <div><dt>Failure code</dt><dd>${escapeHtml(rejection.failure_code)}</dd></div>
+          <div><dt>Diagnostic bytes</dt><dd>${Number(rejection.response_byte_size)}</dd></div>
+          <div><dt>Checksum</dt><dd class="machine-value" title="${escapeHtml(rejection.response_sha256)}">${escapeHtml(rejection.response_sha256)}</dd></div>
+          <div><dt>Retry available</dt><dd>${rejection.retryable ? "Yes" : "No"}</dd></div>
+          <div><dt>Validated at</dt><dd>${escapeHtml(formatTimestamp(rejection.attempted_at))}</dd></div>
+        </dl>
+      </div>`
+    : "";
+  const action = job.next_action === "REFRESH_AVAILABILITY"
+    ? `<button data-reporting-refresh="${escapeHtml(job.reporting_job_id)}">Refresh availability</button>`
+    : job.next_action === "DOWNLOAD_REPORTS" || job.next_action === "RESUME_DOWNLOAD"
+      ? `<button data-reporting-download="${escapeHtml(job.reporting_job_id)}">${job.next_action === "RESUME_DOWNLOAD" ? "Resume download" : "Download available report"}</button>`
+      : job.dataset_ids.length
+        ? `<button data-view-dataset="${escapeHtml(job.dataset_ids[job.dataset_ids.length - 1])}">View coverage</button>`
+        : "";
+  return `<article class="card job-card" data-reporting-job-card>
+    <h3>${escapeHtml(job.channel.display_name)}</h3>
+    <span class="badge">YouTube Reporting API</span>
+    <span class="badge">${escapeHtml(humanizeEnum(job.status))}</span>
+    ${job.resumable ? '<span class="badge">Resumable</span>' : ""}
+    <p><strong>${escapeHtml(job.report_type.name)}</strong></p>
+    <dl class="job-facts">
+      <div><dt>Date range</dt><dd>${escapeHtml(job.requested_date_range.start_date)} to ${escapeHtml(job.requested_date_range.end_date)}</dd></div>
+      <div><dt>Reports</dt><dd>${Number(job.reports_downloaded)} downloaded / ${Number(job.reports_available)} available</dd></div>
+      <div><dt>Status</dt><dd>${escapeHtml(humanizeEnum(job.status))}</dd></div>
+      <div><dt>Next action</dt><dd>${escapeHtml(humanizeEnum(job.next_action))}</dd></div>
+      <div><dt>Requests</dt><dd>${Number(job.request_count || 0)}</dd></div>
+      <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>
+    </dl>
+    ${rejectionPanel}
+    <div class="card-actions">${action}
+      <button data-reporting-stop="${escapeHtml(job.reporting_job_id)}">Stop local polling</button>
+    </div>
+    <details class="audit-details"><summary>Audit details</summary>
+      <span class="machine-value" title="${escapeHtml(job.reporting_job_id)}">${escapeHtml(job.reporting_job_id)}</span>
+      <span class="machine-value" title="${escapeHtml(job.remote_job_id)}">${escapeHtml(job.remote_job_id)}</span>
+      ${rejectedReport ? `<span class="machine-value" title="${escapeHtml(rejectedReport.remote_report_id)}">${escapeHtml(rejectedReport.remote_report_id)}</span>` : ""}
+      ${rejection ? `<span class="machine-value" title="${escapeHtml(rejection.rejection_id)}">${escapeHtml(rejection.rejection_id)}</span>` : ""}
+    </details>
+  </article>`;
+}
+
 async function refresh() {
-  const [channels, datasets, jobs, oauthStatus, connections] = await Promise.all([
+  const [channels, datasets, jobs, oauthStatus, connections, reportingJobs] = await Promise.all([
     api("/api/channels"),
     api("/api/datasets"),
     api("/api/jobs"),
     api("/api/oauth/status"),
     api("/api/oauth/connections"),
+    api("/api/reporting/jobs"),
   ]);
   state.channels = channels.channels;
   state.datasets = datasets.datasets;
   state.jobs = jobs.jobs;
   state.oauthStatus = oauthStatus;
   state.connections = connections.connections;
+  state.reportingJobs = reportingJobs.jobs;
   render();
 }
 
@@ -243,7 +325,7 @@ document.addEventListener("click", async (event) => {
         <div><dt>Freshness</dt><dd>${escapeHtml(coverage.freshness_status)}</dd></div>
         <div><dt>Integrity</dt><dd>${escapeHtml(manifest.integrity_status)}</dd></div>
         <div><dt>Collection status</dt><dd>${escapeHtml(detail.job.lifecycle_status)}</dd></div>
-        <div><dt>Source</dt><dd>${escapeHtml(detail.execution.source_name || detail.execution.provider || detail.execution.source_classification || "Unknown")}</dd></div>
+        <div><dt>Source</dt><dd>${escapeHtml(detail.execution.source_api || detail.execution.source_name || detail.execution.provider || detail.execution.source_classification || "Unknown")}</dd></div>
         <div><dt>Source checksum</dt><dd class="machine-value" title="${escapeHtml(detail.execution.source_sha256 || "")}">${escapeHtml(detail.execution.source_sha256 || "Not applicable")}</dd></div>
       </dl><span class="machine-value" title="${escapeHtml(manifest.dataset_id)}">${escapeHtml(manifest.dataset_id)}</span>
       <div class="card-actions"><button data-archive="${escapeHtml(manifest.dataset_id)}">Request archive</button></div>`;
@@ -499,5 +581,82 @@ document.addEventListener("click", async (event) => {
     notice(result.dataset ? "Live dataset created from the resumed checkpoint." : "Collection remains resumable.");
   } catch (error) { notice(error.message, true); }
 });
+
+byId("discover-report-types").addEventListener("click", async () => {
+  const connectionId = byId("reporting-connection").value;
+  if (!connectionId) { notice("Connect an authorized account first.", true); return; }
+  try {
+    const result = await api("/api/reporting/discover", {
+      method: "POST",
+      body: JSON.stringify({
+        connection_id: connectionId,
+        request_budget: Number(byId("reporting-budget").value),
+      }),
+    });
+    state.reportingTypes = result.report_types;
+    render();
+    showView("reporting");
+    notice(`${result.report_types.length} non-monetary report type(s) available.`);
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("create-reporting-job").addEventListener("click", async () => {
+  const reportTypeId = byId("reporting-type").value;
+  if (!reportTypeId) { notice("Discover and select a supported report first.", true); return; }
+  try {
+    const result = await api("/api/reporting/jobs", {
+      method: "POST",
+      body: JSON.stringify({
+        connection_id: byId("reporting-connection").value,
+        studio_channel_id: byId("reporting-channel").value,
+        report_type_id: reportTypeId,
+        start_date: byId("reporting-start-date").value,
+        end_date: byId("reporting-end-date").value,
+        request_budget: Number(byId("reporting-budget").value),
+      }),
+    });
+    await refresh();
+    showView("reporting");
+    notice(result.remote_job_reused ? "Existing Reporting job reused." : "Reporting job created.");
+  } catch (error) { notice(error.message, true); }
+});
+
+document.addEventListener("click", async (event) => {
+  const refreshButton = event.target.closest("[data-reporting-refresh]");
+  const downloadButton = event.target.closest("[data-reporting-download]");
+  const stopButton = event.target.closest("[data-reporting-stop]");
+  if (!refreshButton && !downloadButton && !stopButton) return;
+  const target = refreshButton || downloadButton || stopButton;
+  const jobId = target.dataset[
+    refreshButton ? "reportingRefresh"
+      : downloadButton ? "reportingDownload"
+        : "reportingStop"
+  ];
+  const action = refreshButton ? "refresh" : downloadButton ? "download" : "stop";
+  try {
+    const result = await api(`/api/reporting/jobs/${encodeURIComponent(jobId)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify({
+        request_budget: Number(byId("reporting-budget").value),
+        max_reports: 1,
+      }),
+    });
+    await refresh();
+    showView("reporting");
+    notice(
+      result.status === "WAITING_FOR_REPORT"
+        ? "Job is ready; the official report is not available yet."
+        : action === "download"
+          ? "Available official report processed into an immutable dataset."
+          : "Reporting job updated."
+    );
+  } catch (error) { notice(error.message, true); }
+});
+
+const reportingToday = new Date();
+const reportingStart = new Date(reportingToday);
+reportingStart.setUTCDate(reportingStart.getUTCDate() - 30);
+byId("reporting-end-date").value = reportingToday.toISOString().slice(0, 10);
+byId("reporting-start-date").value = reportingStart.toISOString().slice(0, 10);
 
 refresh().catch((error) => notice(error.message, true));

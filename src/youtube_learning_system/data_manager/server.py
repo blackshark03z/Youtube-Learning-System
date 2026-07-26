@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .imports import MAX_INPUT_BYTES
 from .live.oauth import OAuthCredentialStoreError, OAuthService
 from .live.provider import GoogleYouTubeProvider
+from .live.reporting import GoogleReportingProvider, ReportingService
 from .live.secret_store import InMemorySecretStore, WindowsCredentialStore
 from .live.service import LiveAcquisitionService
 from .service import DataManagerService
@@ -45,6 +46,10 @@ class DataManagerHandler(BaseHTTPRequestHandler):
     @property
     def live(self) -> LiveAcquisitionService:
         return self.server.live  # type: ignore[attr-defined]
+
+    @property
+    def reporting(self) -> ReportingService:
+        return self.server.reporting  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args: object) -> None:
         # Request bodies and query values are deliberately excluded.
@@ -132,6 +137,9 @@ class DataManagerHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, {
                     "jobs": self.service.list_collection_jobs(),
                 })
+                return
+            if parsed.path == "/api/reporting/jobs":
+                self._json(HTTPStatus.OK, {"jobs": self.reporting.list_jobs()})
                 return
             if parsed.path == "/api/templates/daily_metrics.csv":
                 self._download("owned_channel_daily_metrics_template.csv", "text/csv; charset=utf-8", DAILY_METRICS_TEMPLATE.encode("utf-8"))
@@ -250,6 +258,41 @@ class DataManagerHandler(BaseHTTPRequestHandler):
                 )
                 self._json(HTTPStatus.CREATED, result)
                 return
+            if path == "/api/reporting/discover":
+                self._json(HTTPStatus.OK, self.reporting.discover_report_types(
+                    str(body.get("connection_id", "")),
+                    int(body.get("request_budget", 10)),
+                ))
+                return
+            if path == "/api/reporting/jobs":
+                self._json(HTTPStatus.CREATED, self.reporting.create_or_reuse_job(
+                    str(body.get("connection_id", "")),
+                    str(body.get("studio_channel_id", "")),
+                    str(body.get("report_type_id", "")),
+                    str(body.get("start_date", "")),
+                    str(body.get("end_date", "")),
+                    int(body.get("request_budget", 10)),
+                ))
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "reporting"] and parts[2] == "jobs":
+                if parts[4] == "refresh":
+                    result = self.reporting.refresh_availability(
+                        parts[3],
+                        int(body.get("request_budget", 10)),
+                    )
+                elif parts[4] == "download":
+                    result = self.reporting.download_available(
+                        parts[3],
+                        int(body.get("max_reports", 1)),
+                        int(body.get("request_budget", 10)),
+                    )
+                elif parts[4] == "stop":
+                    result = self.reporting.stop_polling(parts[3])
+                else:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "route not found"})
+                    return
+                self._json(HTTPStatus.OK, result)
+                return
             if path == "/api/channels":
                 result = self.service.register_channel(
                     str(body.get("display_name", "")),
@@ -348,6 +391,7 @@ class LearningDataManagerServer(ThreadingHTTPServer):
         service: DataManagerService,
         oauth: OAuthService | None = None,
         live: LiveAcquisitionService | None = None,
+        reporting: ReportingService | None = None,
     ):
         super().__init__(address, DataManagerHandler)
         self.service = service
@@ -362,6 +406,13 @@ class LearningDataManagerServer(ThreadingHTTPServer):
             self.oauth,
             lambda connection_id: (_ for _ in ()).throw(
                 ValueError("live provider is not configured for this server")
+            ),
+        )
+        self.reporting = reporting or ReportingService(
+            service,
+            self.oauth,
+            lambda connection_id: (_ for _ in ()).throw(
+                ValueError("Reporting provider is not configured for this server")
             ),
         )
 
@@ -388,6 +439,11 @@ def main(argv: list[str] | None = None) -> int:
             service,
             oauth,
             lambda connection_id: GoogleYouTubeProvider(oauth, connection_id),
+        ),
+        reporting=ReportingService(
+            service,
+            oauth,
+            lambda connection_id: GoogleReportingProvider(oauth, connection_id),
         ),
     )
     print(f"Learning data manager listening on http://{args.host}:{args.port}")

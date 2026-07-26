@@ -27,7 +27,7 @@ from .imports import (
 
 DEFAULT_RUNTIME_ROOT = Path(r"D:\Youtube\_runtime\learning-system\data_manager")
 IMPORT_RECORD_SCHEMA = "owned_manual_import_execution/1.0.0"
-EXPORT_REVISION = "logical-row-count-v1"
+EXPORT_REVISION = "reporting-bulk-v1"
 
 
 def _sha256(data: bytes) -> str:
@@ -497,6 +497,10 @@ class DataManagerService:
         if (path / "import_execution.json").exists():
             detail["execution"] = read_json(path / "import_execution.json")
             detail["source_descriptor"] = read_json(path / "original_input_descriptor.json")
+        elif (path / "reporting_execution.json").exists():
+            detail["execution"] = read_json(path / "reporting_execution.json")
+            detail["source_descriptor"] = read_json(path / "source_descriptor.json")
+            detail["reporting_coverage"] = read_json(path / "reporting_coverage.json")
         else:
             detail["execution"] = read_json(path / "live_execution.json")
             detail["source_descriptor"] = read_json(path / "source_descriptor.json")
@@ -508,10 +512,13 @@ class DataManagerService:
             job = read_json(path)
             dataset_dir = path.parent
             manifest = read_json(dataset_dir / "dataset_manifest.json")
-            execution_path = (
-                dataset_dir / "live_execution.json"
-                if (dataset_dir / "live_execution.json").exists()
-                else dataset_dir / "import_execution.json"
+            execution_path = next(
+                path for path in (
+                    dataset_dir / "reporting_execution.json",
+                    dataset_dir / "live_execution.json",
+                    dataset_dir / "import_execution.json",
+                )
+                if path.exists()
             )
             execution = read_json(execution_path)
             jobs[job["collection_job_id"]] = self._collection_job_view(
@@ -564,6 +571,83 @@ class DataManagerService:
                 "recovery_state": state.get("recovery_state"),
                 "failure_summary": self._safe_failure_summary(state.get("failures")),
             }
+        for path in (self.root / "reporting_jobs").glob("*/state.json"):
+            state = read_json(path)
+            job_id = state["reporting_job_id"]
+            reports = state.get("reports", [])
+            result_ids = list(state.get("dataset_ids", []))
+            rejection_candidates = [
+                report["latest_rejection"]
+                for report in reports
+                if isinstance(report.get("latest_rejection"), dict)
+            ]
+            latest_rejection = max(
+                rejection_candidates,
+                key=lambda item: str(item.get("attempted_at", "")),
+                default=None,
+            )
+            jobs[job_id] = {
+                "technical_job_id": job_id,
+                "channel": {
+                    "studio_channel_id": state["studio_channel_id"],
+                    "display_name": self._channel_name(state["studio_channel_id"]),
+                },
+                "collection_type": "REPORTING_API",
+                "status": state["status"],
+                "requested_categories": [
+                    f"reporting:{state['report_type']['report_type_id']}"
+                ],
+                "date_range": dict(state["requested_date_range"]),
+                "started_at": state["created_at"],
+                "completed_at": (
+                    state["updated_at"] if state["status"] == "COMPLETE" else None
+                ),
+                "request_count": int(state.get("request_count", 0)),
+                "retry_count": int(state.get("retry_count", 0)),
+                "result_dataset": {
+                    "dataset_id": result_ids[-1] if result_ids else None,
+                    "exists": bool(
+                        result_ids
+                        and (
+                            self.root
+                            / "datasets"
+                            / result_ids[-1].replace(":", "_")
+                        ).is_dir()
+                    ),
+                },
+                "partial_resumable_state": (
+                    "RESUMABLE" if state["status"] == "PARTIAL"
+                    else "NOT_APPLICABLE"
+                ),
+                "resumable": state["status"] == "PARTIAL",
+                "recovery_state": None,
+                "failure_summary": (
+                    latest_rejection["failure_summary"]
+                    if latest_rejection
+                    else
+                    "Official bulk report is delayed."
+                    if state["status"] == "WAITING_FOR_REPORT"
+                    else "A bulk report download can be resumed."
+                    if state["status"] == "PARTIAL"
+                    else None
+                ),
+                "reporting_summary": {
+                    "report_type_name": state["report_type"]["name"],
+                    "reports_available": len(reports),
+                    "reports_downloaded": len(result_ids),
+                    "validation_rejection_count": int(
+                        state.get("validation_rejection_count", 0)
+                    ),
+                    "latest_rejection": latest_rejection,
+                    "next_action": (
+                        "REFRESH_AVAILABILITY"
+                        if state["status"] in {"JOB_CREATED", "WAITING_FOR_REPORT"}
+                        else "RESUME_DOWNLOAD"
+                        if state["status"] == "PARTIAL"
+                        else "VIEW_COVERAGE"
+                    ),
+                },
+            }
         return sorted(
             jobs.values(),
             key=lambda item: (
@@ -589,6 +673,10 @@ class DataManagerService:
             dataset_id
             and (self.root / "datasets" / dataset_id.replace(":", "_")).is_dir()
         )
+        is_reporting = any(
+            str(category).startswith("reporting:")
+            for category in job["requested_data_categories"]
+        )
         is_live = manifest["data_access_classification"] == "OWNED_AUTHORIZED"
         status = job["lifecycle_status"]
         return {
@@ -597,7 +685,11 @@ class DataManagerService:
                 "studio_channel_id": channel_id,
                 "display_name": self._channel_name(channel_id),
             },
-            "collection_type": "LIVE" if is_live else "MANUAL_IMPORT",
+            "collection_type": (
+                "REPORTING_API" if is_reporting
+                else "LIVE" if is_live
+                else "MANUAL_IMPORT"
+            ),
             "status": status,
             "requested_categories": list(job["requested_data_categories"]),
             "date_range": dict(job["requested_date_range"]),
@@ -748,6 +840,9 @@ class DataManagerService:
         coverages: list[dict[str, Any]] = []
         optional_parts: dict[str, list[tuple[str, bytes]]] = {}
         retention_parts: dict[str, bytes] = {}
+        bulk_parts: dict[str, bytes] = {}
+        source_api_index: list[dict[str, Any]] = []
+        bulk_dictionary_fields: dict[str, str] = {}
         has_live_dataset = any(
             item["manifest"]["data_access_classification"] == "OWNED_AUTHORIZED"
             for item in details
@@ -764,6 +859,30 @@ class DataManagerService:
                 optional_parts.setdefault(path.name, []).append((dataset_id, path.read_bytes()))
             for path in (dataset_dir / "normalized" / "retention").glob("*.csv") if (dataset_dir / "normalized" / "retention").exists() else []:
                 retention_parts[f"retention/{dataset_id.replace(':', '_')}_{path.name}"] = path.read_bytes()
+            for path in (dataset_dir / "normalized" / "bulk_reports").glob("*/*.csv") if (dataset_dir / "normalized" / "bulk_reports").exists() else []:
+                portable = path.relative_to(dataset_dir / "normalized").as_posix()
+                bulk_parts[portable] = path.read_bytes()
+                reader = csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig")))
+                for field in next(reader, []):
+                    bulk_dictionary_fields.setdefault(
+                        field,
+                        "Official YouTube Reporting API field preserved without interpretation.",
+                    )
+            source = detail.get("source_descriptor", {})
+            source_apis = (
+                ["YOUTUBE_REPORTING_API"]
+                if detail.get("execution", {}).get("source_api") == "YOUTUBE_REPORTING_API"
+                else ["MANUAL_IMPORT"]
+                if detail["manifest"]["data_access_classification"] == "MANUAL_IMPORT"
+                else ["YOUTUBE_DATA_API", "YOUTUBE_ANALYTICS_API"]
+            )
+            source_api_index.append({
+                "dataset_id": dataset_id,
+                "source_apis": source_apis,
+                "report_type_id": source.get("report_type_id"),
+                "remote_job_id": source.get("remote_job_id"),
+                "remote_report_id": source.get("remote_report_id"),
+            })
             coverages.append(detail["coverage"])
         daily_data = self._merge_csv(daily_parts, has_live_dataset)
         videos_data = self._merge_csv(video_parts, has_live_dataset)
@@ -775,6 +894,11 @@ class DataManagerService:
             "observed_date,OBSERVED_EVIDENCE,Date attached to a supplied or authorized metric row.\n"
             "missing status,DATA_BOUNDARY,UNAVAILABLE means absent from the supplied file.\n"
         )
+        if bulk_dictionary_fields:
+            dictionary += "".join(
+                f"{field},OBSERVED_EVIDENCE,{description}\n"
+                for field, description in sorted(bulk_dictionary_fields.items())
+            )
         readme = (
             "# Owned Channel Data Pack\n\n"
             "This pack contains owned-channel data from the explicitly labeled manual "
@@ -783,11 +907,11 @@ class DataManagerService:
         )
         guide = (
             "# AI Analysis Guide\n\n"
-            "Separate output into OBSERVED_EVIDENCE, HYPOTHESES, and RECOMMENDATIONS.\n\n"
+            "Summarize only OBSERVED_EVIDENCE and explicit DATA_BOUNDARIES.\n\n"
             "- Treat CSV values as imported or authorized observations, not independently verified causal facts.\n"
             "- Treat technical calculations as derived fields, not observations.\n"
             "- Preserve missing-data boundaries and distinguish missing values from numeric zero.\n"
-            "- Do not declare a causal explanation, diagnosis, or win from this pack alone.\n"
+            "- Do not declare a causal explanation, diagnosis, win, or recommendation.\n"
             "- External analysis is unverified; automatic Research writeback is forbidden.\n"
         )
         members = {
@@ -799,10 +923,16 @@ class DataManagerService:
             "videos.csv": videos_data,
             "missing_data.csv": missing_data,
             "daily_metrics.csv": daily_data,
+            "source_api_index.json": canonical_json({
+                "schema_name": "owned_export_source_api_index",
+                "schema_version": "1.0.0",
+                "sources": source_api_index,
+            }).encode("utf-8"),
         }
         for name, parts in optional_parts.items():
             members[name] = self._merge_csv(parts, has_live_dataset)
         members.update(retention_parts)
+        members.update(bulk_parts)
         return members
 
     @staticmethod
@@ -847,6 +977,7 @@ class DataManagerService:
             "videos.csv": "VIDEO_INDEX",
             "missing_data.csv": "MISSING_DATA_REPORT",
             "daily_metrics.csv": "DATA",
+            "source_api_index.json": "DATA",
         }
         media = "text/csv" if name.endswith(".csv") else "application/json" if name.endswith(".json") else "text/markdown" if name.endswith(".md") else "text/plain"
         rows = portable_row_count(name, data)
