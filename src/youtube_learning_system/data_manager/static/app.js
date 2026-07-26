@@ -3,6 +3,7 @@
 const state = {
   channels: [],
   datasets: [],
+  jobs: [],
   connections: [],
   oauthStatus: { configured: false },
   discovered: [],
@@ -47,6 +48,18 @@ function channelName(id) {
   return record?.channel.display_name || "Unknown channel";
 }
 
+function humanizeEnum(value) {
+  return String(value || "Unknown")
+    .toLowerCase()
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function formatTimestamp(value) {
+  return value ? String(value).replace("T", " ").replace("Z", " UTC") : "Not completed";
+}
+
 function render() {
   const channelOptions = [
     '<option value="">Select a channel</option>',
@@ -73,6 +86,9 @@ function render() {
   const cards = state.datasets.map(datasetCard).join("") || "<p>No datasets have been imported yet.</p>";
   byId("dataset-list").innerHTML = cards;
   byId("recent-datasets").innerHTML = state.datasets.slice(0, 4).map(datasetCard).join("") || "<p>No recent datasets.</p>";
+  byId("job-list").innerHTML = state.jobs.length
+    ? state.jobs.map(jobCard).join("")
+    : "<p>No collection jobs are available yet.</p>";
   byId("export-datasets").innerHTML = state.datasets.length ? state.datasets.map((item) => `
     <label class="selection-row"><input type="checkbox" name="dataset_id" value="${escapeHtml(item.dataset_id)}">
       <span><strong>${escapeHtml(channelName(item.included_channels[0].studio_channel_id))}</strong><br>
@@ -121,15 +137,52 @@ function datasetCard(item) {
   </article>`;
 }
 
+function jobCard(job) {
+  const result = job.result_dataset || {};
+  const resultAction = result.dataset_id && result.exists
+    ? `<button data-view-dataset="${escapeHtml(result.dataset_id)}">View dataset</button>`
+    : '<span class="meta">Result dataset unavailable</span>';
+  const resumable = job.partial_resumable_state === "RESUMABLE"
+    ? '<span class="badge">Resumable</span>'
+    : job.partial_resumable_state === "PARTIAL_FINALIZED"
+      ? '<span class="badge">Partial result finalized</span>'
+      : "";
+  const failure = job.failure_summary
+    ? `<p><strong>Collection note:</strong> ${escapeHtml(job.failure_summary)}</p>`
+    : "";
+  return `<article class="card job-card" data-job-card>
+    <h3>${escapeHtml(job.channel.display_name)}</h3>
+    <span class="badge">${escapeHtml(job.collection_type === "LIVE" ? "Live" : "Manual import")}</span>
+    <span class="badge">${escapeHtml(humanizeEnum(job.status))}</span>
+    ${resumable}
+    <dl class="job-facts">
+      <div><dt>Date range</dt><dd>${escapeHtml(job.date_range.start_date || "Not set")} to ${escapeHtml(job.date_range.end_date || "Not set")}</dd></div>
+      <div><dt>Categories</dt><dd>${escapeHtml((job.requested_categories || []).join(", ") || "Identity only")}</dd></div>
+      <div><dt>Started</dt><dd>${escapeHtml(formatTimestamp(job.started_at))}</dd></div>
+      <div><dt>Completed</dt><dd>${escapeHtml(formatTimestamp(job.completed_at))}</dd></div>
+      <div><dt>Requests</dt><dd>${Number(job.request_count || 0)}</dd></div>
+      <div><dt>Retries</dt><dd>${Number(job.retry_count || 0)}</dd></div>
+    </dl>
+    ${failure}
+    <div class="card-actions">${resultAction}</div>
+    <details class="audit-details"><summary>Audit details</summary>
+      <span class="machine-value" title="${escapeHtml(job.technical_job_id)}">${escapeHtml(job.technical_job_id)}</span>
+      ${result.dataset_id ? `<span class="machine-value" title="${escapeHtml(result.dataset_id)}">${escapeHtml(result.dataset_id)}</span>` : ""}
+    </details>
+  </article>`;
+}
+
 async function refresh() {
-  const [channels, datasets, oauthStatus, connections] = await Promise.all([
+  const [channels, datasets, jobs, oauthStatus, connections] = await Promise.all([
     api("/api/channels"),
     api("/api/datasets"),
+    api("/api/jobs"),
     api("/api/oauth/status"),
     api("/api/oauth/connections"),
   ]);
   state.channels = channels.channels;
   state.datasets = datasets.datasets;
+  state.jobs = jobs.jobs;
   state.oauthStatus = oauthStatus;
   state.connections = connections.connections;
   render();

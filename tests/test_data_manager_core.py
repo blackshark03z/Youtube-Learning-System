@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import zipfile
 from datetime import datetime, timezone
@@ -9,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from youtube_learning_system.data_manager.contracts import SharedContractRegistry
-from youtube_learning_system.data_manager.service import DataManagerService
+from youtube_learning_system.data_manager.service import (
+    DataManagerService,
+    portable_row_count,
+)
 
 
 NOW = datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
@@ -316,3 +321,111 @@ def test_failed_export_publication_leaves_no_partial_canonical_export(
         manager.create_export([dataset["dataset_id"]])
     assert not any((manager.root / "exports").glob("owned_channel_data_pack_*"))
     assert not any((manager.root / "exports").glob(".*"))
+
+
+def test_portable_csv_row_count_preserves_embedded_newlines() -> None:
+    payload = 'video_id,description\nv1,"line one\nline two"\nv2,plain\n'.encode()
+    assert portable_row_count("videos.csv", payload) == 2
+
+
+def test_portable_csv_row_count_preserves_commas_and_escaped_quotes() -> None:
+    payload = 'video_id,title\nv1,"A, ""quoted"" title"\n'.encode()
+    assert portable_row_count("videos.csv", payload) == 1
+
+
+def test_portable_csv_row_count_preserves_unicode() -> None:
+    payload = "video_id,title\nv1,Lịch sử Việt Nam\nv2,日本語\n".encode()
+    assert portable_row_count("videos.csv", payload) == 2
+
+
+def test_portable_csv_header_only_has_zero_data_rows() -> None:
+    assert portable_row_count("empty.csv", b"video_id,title\n") == 0
+
+
+def test_malformed_csv_fails_before_export_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = service(tmp_path)
+    owned = channel(manager)
+    dataset = import_dataset(manager, owned, csv_for("UC_ALPHA"))
+    monkeypatch.setattr(
+        manager,
+        "_export_members",
+        lambda _: {"videos.csv": b'video_id,title\nv1,"unterminated\n'},
+    )
+
+    with pytest.raises(ValueError, match="malformed CSV export member"):
+        manager.create_export([dataset["dataset_id"]])
+
+    assert not (manager.root / "exports").exists()
+
+
+def test_portable_jsonl_counts_nonempty_object_records() -> None:
+    payload = b'{"id":1}\n\n  {"id":2,"value":"ok"}  \n'
+    assert portable_row_count("events.jsonl", payload) == 2
+    with pytest.raises(ValueError, match="malformed JSONL export member"):
+        portable_row_count("events.jsonl", b'{"id":1}\n[]\n')
+
+
+def test_videos_descriptor_matches_parsed_csv_records(tmp_path: Path) -> None:
+    manager = service(tmp_path)
+    owned = channel(manager)
+    dataset = import_dataset(manager, owned, csv_for("UC_ALPHA"))
+    rows = [
+        {"video_id": f"v{index}", "description": f"line {index}\ncontinued"}
+        for index in range(16)
+    ]
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        stream,
+        fieldnames=["video_id", "description"],
+        lineterminator="\n",
+    )
+    writer.writeheader()
+    writer.writerows(rows)
+    payload = stream.getvalue().encode()
+    descriptor = manager._descriptor("videos.csv", payload, [dataset])
+
+    assert descriptor["row_count"] == 16
+    assert sum(1 for _ in csv.DictReader(io.StringIO(payload.decode()))) == 16
+
+
+def test_manual_collection_job_is_listed_and_links_to_dataset(tmp_path: Path) -> None:
+    manager = service(tmp_path)
+    owned = channel(manager)
+    dataset = import_dataset(manager, owned, csv_for("UC_ALPHA"))
+
+    jobs = manager.list_collection_jobs()
+
+    assert len(jobs) == 1
+    assert jobs[0]["channel"]["display_name"] == "Alpha"
+    assert jobs[0]["collection_type"] == "MANUAL_IMPORT"
+    assert jobs[0]["status"] == "COMPLETED"
+    assert jobs[0]["result_dataset"] == {
+        "dataset_id": dataset["dataset_id"],
+        "exists": True,
+    }
+    assert jobs[0]["technical_job_id"].startswith("manual_collection_job:")
+    assert jobs[0]["request_count"] == 0
+    assert jobs[0]["retry_count"] == 0
+
+
+def test_missing_result_dataset_link_is_safe(tmp_path: Path) -> None:
+    manager = service(tmp_path)
+    owned = channel(manager)
+    dataset = import_dataset(manager, owned, csv_for("UC_ALPHA"))
+    dataset_dir = manager.root / "datasets" / dataset["dataset_id"].replace(":", "_")
+    job_path = dataset_dir / "collection_job.json"
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    job["result_dataset_ids"] = ["owned_dataset:missing"]
+    job_path.write_text(json.dumps(job), encoding="utf-8")
+
+    listed = manager.list_collection_jobs()[0]
+
+    assert listed["result_dataset"] == {
+        "dataset_id": "owned_dataset:missing",
+        "exists": False,
+    }
+    serialized = json.dumps(listed)
+    assert str(manager.root) not in serialized
+    assert "credential" not in serialized.casefold()

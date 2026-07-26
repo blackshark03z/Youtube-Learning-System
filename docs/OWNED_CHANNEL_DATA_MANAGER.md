@@ -9,7 +9,8 @@ The Learning-owned data manager provides two bounded owner flows:
    one-row snapshot CSV, or bounded daily-metrics CSV.
 3. Confirm creation of one immutable dataset, collection-job record, coverage
    report, and sanitized import execution record.
-4. Review dataset history and missing-data boundaries.
+4. Review canonical manual/live collection-job history, resulting datasets,
+   resumable state, and missing-data boundaries.
 5. Select one or more owned datasets and download an Owned Channel Data Pack.
 6. Configure a Google OAuth desktop client, complete owner consent in the
    system browser, discover authorized channels, and register selected
@@ -105,6 +106,11 @@ The ZIP contains:
 The guide requires external analysis to separate observations, hypotheses, and
 recommendations. External analysis is unverified and cannot approve a win or
 write automatically to Research.
+
+Portable CSV descriptors count logical records with CSV parsing, so quoted
+commas, escaped quotes, Unicode, and embedded newlines do not inflate row
+counts. Header-only CSV files report zero data rows; malformed CSV prevents
+export publication.
 
 ## Explicitly Not Implemented
 

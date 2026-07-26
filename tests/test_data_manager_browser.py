@@ -95,6 +95,18 @@ def test_owner_browser_flow_is_usable_offline_on_desktop_and_mobile(data_manager
         page.get_by_role("heading", name="Dataset detail").wait_for()
         assert page.get_by_text("VERIFIED", exact=True).is_visible()
 
+        page.get_by_role("button", name="Collection History", exact=True).click()
+        page.get_by_role("heading", name="Collection History").wait_for()
+        job_card = page.locator("[data-job-card]")
+        assert job_card.count() == 1
+        assert job_card.get_by_text("Manual import", exact=True).is_visible()
+        assert job_card.locator(".badge").get_by_text("Completed", exact=True).is_visible()
+        assert job_card.get_by_role("button", name="View dataset", exact=True).is_visible()
+        job_card.locator("summary").click()
+        assert "manual_collection_job:" in job_card.locator(".audit-details").text_content()
+        assert str(tmp_path) not in page.locator("body").text_content()
+        assert "SYNTHETIC_BROWSER_CLIENT_SECRET" not in page.locator("body").text_content()
+
         page.get_by_role("button", name="Export", exact=True).click()
         page.locator("input[name=dataset_id]").check()
         page.get_by_role("button", name="Create data pack").click()

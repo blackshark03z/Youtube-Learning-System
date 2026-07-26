@@ -128,6 +128,11 @@ class DataManagerHandler(BaseHTTPRequestHandler):
                 status = parse_qs(parsed.query).get("management_status", [None])[0]
                 self._json(HTTPStatus.OK, {"datasets": self.service.list_datasets(channel_id, status)})
                 return
+            if parsed.path == "/api/jobs":
+                self._json(HTTPStatus.OK, {
+                    "jobs": self.service.list_collection_jobs(),
+                })
+                return
             if parsed.path == "/api/templates/daily_metrics.csv":
                 self._download("owned_channel_daily_metrics_template.csv", "text/csv; charset=utf-8", DAILY_METRICS_TEMPLATE.encode("utf-8"))
                 return

@@ -68,6 +68,18 @@ def test_http_owner_flow_uses_canonical_service_and_exposes_no_network_controls(
             "collection_mode": "FULL",
         })
         assert status == 201
+        status, history = request(base, "/api/jobs")
+        assert status == 200
+        assert len(history["jobs"]) == 1
+        job = history["jobs"][0]
+        assert job["channel"]["display_name"] == "Owner Channel"
+        assert job["collection_type"] == "MANUAL_IMPORT"
+        assert job["result_dataset"]["dataset_id"] == confirmed["dataset"]["dataset_id"]
+        assert job["result_dataset"]["exists"] is True
+        assert job["technical_job_id"].startswith("manual_collection_job:")
+        serialized_job = json.dumps(job)
+        assert str(manager.root) not in serialized_job
+        assert "credential" not in serialized_job.casefold()
         status, exported = request(base, "/api/exports", {"dataset_ids": [confirmed["dataset"]["dataset_id"]]})
         assert status == 201
         assert exported["download_url"].endswith("/download")

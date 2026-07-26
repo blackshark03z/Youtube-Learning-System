@@ -20,6 +20,7 @@
       <button class="nav-button" data-view="channels">Channels</button>
       <button class="nav-button" data-view="import">Import Data</button>
       <button class="nav-button" data-view="datasets">Datasets</button>
+      <button class="nav-button" data-view="jobs">Collection History</button>
       <button class="nav-button" data-view="export">Export</button>
       <button class="nav-button" data-view="connections">Connections</button>
       <button class="nav-button" data-view="live">Live Acquisition</button>
@@ -76,6 +77,11 @@
         </div>
         <div class="card-grid" id="dataset-list"></div>
         <div id="dataset-detail" class="detail-panel" hidden></div>
+      </section>
+
+      <section class="view" id="view-jobs">
+        <div class="section-heading"><div><h1>Collection History</h1><p>Manual imports and bounded live collections from canonical job records.</p></div></div>
+        <div class="card-grid" id="job-list"></div>
       </section>
 
       <section class="view" id="view-export">

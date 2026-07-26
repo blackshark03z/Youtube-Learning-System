@@ -394,6 +394,68 @@ def test_multiple_empty_retention_responses_make_category_unavailable(tmp_path: 
     assert "video_ids=alpha_v1,alpha_v2" in summary
 
 
+def test_live_collection_job_history_links_partial_result_safely(tmp_path: Path) -> None:
+    manager, _, _, result, detail, _ = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "EMPTY", "alpha_v2": "EMPTY"},
+    )
+
+    jobs = manager.list_collection_jobs()
+
+    assert len(jobs) == 1
+    assert jobs[0]["channel"]["display_name"] == "Alpha Live"
+    assert jobs[0]["collection_type"] == "LIVE"
+    assert jobs[0]["status"] == "PARTIAL"
+    assert jobs[0]["requested_categories"] == ["retention"]
+    assert jobs[0]["request_count"] == result["request_count"]
+    assert jobs[0]["retry_count"] == 0
+    assert jobs[0]["result_dataset"] == {
+        "dataset_id": detail["manifest"]["dataset_id"],
+        "exists": True,
+    }
+    assert jobs[0]["partial_resumable_state"] == "PARTIAL_FINALIZED"
+    assert jobs[0]["resumable"] is False
+    assert jobs[0]["failure_summary"] == "retention"
+    serialized = json.dumps(jobs[0])
+    assert str(manager.root) not in serialized
+    assert "credential" not in serialized.casefold()
+
+
+def test_unpublished_partial_live_job_is_visible_as_resumable(tmp_path: Path) -> None:
+    manager = DataManagerService(tmp_path / "runtime", now=lambda: NOW)
+    oauth, _, _, connection_id = connected_oauth(tmp_path)
+    provider = FakeProvider()
+    live = LiveAcquisitionService(
+        manager,
+        oauth,
+        lambda _: provider,
+        now=lambda: NOW,
+        sleep=lambda _: None,
+    )
+    live.discover_channels(connection_id)
+    registered = live.register_discovered_channels(connection_id, ["UC_ALPHA"])
+    partial = live.collect(
+        connection_id,
+        registered[0]["channel"]["studio_channel_id"],
+        "2026-07-24",
+        "2026-07-25",
+        ["daily_metrics"],
+        request_budget=1,
+    )
+
+    assert partial["dataset"] is None
+    job = manager.list_collection_jobs()[0]
+    assert job["technical_job_id"] == partial["job_id"]
+    assert job["status"] == "PARTIAL"
+    assert job["partial_resumable_state"] == "RESUMABLE"
+    assert job["resumable"] is True
+    assert job["recovery_state"] == "REQUEST_BUDGET_EXHAUSTED"
+    assert job["result_dataset"] == {
+        "dataset_id": None,
+        "exists": False,
+    }
+
+
 def test_empty_retention_is_owner_readable_offline_on_desktop_and_mobile(tmp_path: Path) -> None:
     browser_api = pytest.importorskip("playwright.sync_api")
     manager, _, _, _, _, _ = collect_retention_case(
@@ -421,10 +483,21 @@ def test_empty_retention_is_owner_readable_offline_on_desktop_and_mobile(tmp_pat
                 if not request.url.startswith(base) else None,
             )
             page.goto(base, wait_until="networkidle")
-            page.get_by_role("button", name="Datasets", exact=True).click()
-            page.get_by_role("button", name="View details").click()
+            page.get_by_role("button", name="Collection History", exact=True).click()
+            page.get_by_role("heading", name="Collection History").wait_for()
+            job_card = page.locator("[data-job-card]")
+            assert job_card.count() == 1
+            assert job_card.get_by_text("Live", exact=True).is_visible()
+            assert job_card.get_by_text("Partial", exact=True).is_visible()
+            assert job_card.get_by_text("Partial result finalized", exact=True).is_visible()
+            assert job_card.get_by_text("Requests").is_visible()
+            assert job_card.get_by_text("Retries").is_visible()
+            assert job_card.get_by_text("retention", exact=True).is_visible()
+            audit = job_card.get_by_text("Audit details", exact=True)
+            assert audit.is_visible()
+            job_card.get_by_role("button", name="View dataset", exact=True).click()
             page.get_by_role("heading", name="Dataset detail").wait_for()
-            assert page.get_by_text("retention", exact=True).is_visible()
+            assert page.locator("#dataset-detail").get_by_text("retention", exact=True).is_visible()
             notes = page.locator("#dataset-detail").get_by_text(
                 "retention attempts:", exact=False,
             ).text_content()

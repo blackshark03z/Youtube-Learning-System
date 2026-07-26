@@ -27,6 +27,7 @@ from .imports import (
 
 DEFAULT_RUNTIME_ROOT = Path(r"D:\Youtube\_runtime\learning-system\data_manager")
 IMPORT_RECORD_SCHEMA = "owned_manual_import_execution/1.0.0"
+EXPORT_REVISION = "logical-row-count-v1"
 
 
 def _sha256(data: bytes) -> str:
@@ -56,6 +57,42 @@ def _write_bytes(path: Path, data: bytes) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def portable_row_count(name: str, data: bytes) -> int | None:
+    suffix = Path(name).suffix.casefold()
+    if suffix == ".csv":
+        try:
+            stream = io.StringIO(data.decode("utf-8-sig"), newline="")
+            reader = csv.reader(stream, strict=True)
+            header = next(reader, None)
+            if header is None:
+                return 0
+            count = 0
+            for row in reader:
+                if not row:
+                    continue
+                if len(row) != len(header):
+                    raise ValueError(
+                        f"CSV row has {len(row)} fields; expected {len(header)}"
+                    )
+                count += 1
+            return count
+        except (UnicodeDecodeError, csv.Error, ValueError) as error:
+            raise ValueError(f"malformed CSV export member: {name}") from error
+    if suffix == ".jsonl":
+        try:
+            count = 0
+            for line in data.decode("utf-8-sig").splitlines():
+                if not line.strip():
+                    continue
+                if not isinstance(json.loads(line), dict):
+                    raise ValueError("JSONL records must be objects")
+                count += 1
+            return count
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            raise ValueError(f"malformed JSONL export member: {name}") from error
+    return None
 
 
 class DataManagerService:
@@ -465,6 +502,143 @@ class DataManagerService:
             detail["source_descriptor"] = read_json(path / "source_descriptor.json")
         return detail
 
+    def list_collection_jobs(self) -> list[dict[str, Any]]:
+        jobs: dict[str, dict[str, Any]] = {}
+        for path in (self.root / "datasets").glob("*/collection_job.json"):
+            job = read_json(path)
+            dataset_dir = path.parent
+            manifest = read_json(dataset_dir / "dataset_manifest.json")
+            execution_path = (
+                dataset_dir / "live_execution.json"
+                if (dataset_dir / "live_execution.json").exists()
+                else dataset_dir / "import_execution.json"
+            )
+            execution = read_json(execution_path)
+            jobs[job["collection_job_id"]] = self._collection_job_view(
+                job,
+                manifest,
+                execution,
+            )
+        for path in (self.root / "live_jobs").glob("*/checkpoint.json"):
+            state = read_json(path)
+            job_id = state.get("job_id")
+            if not job_id or job_id in jobs:
+                continue
+            channel_id = str(state.get("studio_channel_id", ""))
+            dataset_id = state.get("published_dataset_id")
+            dataset_exists = bool(
+                dataset_id
+                and (self.root / "datasets" / str(dataset_id).replace(":", "_")).is_dir()
+            )
+            status = str(state.get("status", "PARTIAL"))
+            resumable = status == "PARTIAL" and not dataset_id
+            jobs[job_id] = {
+                "technical_job_id": job_id,
+                "channel": {
+                    "studio_channel_id": channel_id,
+                    "display_name": self._channel_name(channel_id),
+                },
+                "collection_type": "LIVE",
+                "status": status,
+                "requested_categories": list(state.get("categories", [])),
+                "date_range": {
+                    "start_date": state.get("start_date"),
+                    "end_date": state.get("end_date"),
+                },
+                "started_at": state.get("created_at"),
+                "completed_at": state.get("completed_at"),
+                "request_count": int(state.get("request_count", 0)),
+                "retry_count": int(state.get("retry_count", 0)),
+                "result_dataset": {
+                    "dataset_id": dataset_id,
+                    "exists": dataset_exists,
+                },
+                "partial_resumable_state": (
+                    "RESUMABLE"
+                    if resumable
+                    else "PARTIAL_FINALIZED"
+                    if status == "PARTIAL"
+                    else "NOT_APPLICABLE"
+                ),
+                "resumable": resumable,
+                "recovery_state": state.get("recovery_state"),
+                "failure_summary": self._safe_failure_summary(state.get("failures")),
+            }
+        return sorted(
+            jobs.values(),
+            key=lambda item: (
+                item.get("started_at") or "",
+                item["technical_job_id"],
+            ),
+            reverse=True,
+        )
+
+    def _collection_job_view(
+        self,
+        job: dict[str, Any],
+        manifest: dict[str, Any],
+        execution: dict[str, Any],
+    ) -> dict[str, Any]:
+        channel_id = job["selected_studio_channel_ids"][0]
+        dataset_id = (
+            job["result_dataset_ids"][0]
+            if job.get("result_dataset_ids")
+            else None
+        )
+        dataset_exists = bool(
+            dataset_id
+            and (self.root / "datasets" / dataset_id.replace(":", "_")).is_dir()
+        )
+        is_live = manifest["data_access_classification"] == "OWNED_AUTHORIZED"
+        status = job["lifecycle_status"]
+        return {
+            "technical_job_id": job["collection_job_id"],
+            "channel": {
+                "studio_channel_id": channel_id,
+                "display_name": self._channel_name(channel_id),
+            },
+            "collection_type": "LIVE" if is_live else "MANUAL_IMPORT",
+            "status": status,
+            "requested_categories": list(job["requested_data_categories"]),
+            "date_range": dict(job["requested_date_range"]),
+            "started_at": job.get("started_at"),
+            "completed_at": job.get("completed_at"),
+            "request_count": (
+                int(job["quota_report"]["units_consumed"])
+                if job["quota_report"].get("units_consumed") is not None
+                else int(execution.get("network_requests", 0))
+            ),
+            "retry_count": int(execution.get("retry_count", 0)),
+            "result_dataset": {
+                "dataset_id": dataset_id,
+                "exists": dataset_exists,
+            },
+            "partial_resumable_state": (
+                "PARTIAL_FINALIZED" if status == "PARTIAL" else "NOT_APPLICABLE"
+            ),
+            "resumable": False,
+            "recovery_state": None,
+            "failure_summary": self._safe_failure_summary(job.get("failure_summary")),
+        }
+
+    def _channel_name(self, studio_channel_id: str) -> str:
+        try:
+            return self._channel(studio_channel_id)["channel"]["display_name"]
+        except ValueError:
+            return "Unknown channel"
+
+    @staticmethod
+    def _safe_failure_summary(value: Any) -> str | None:
+        if not value:
+            return None
+        text = (
+            ", ".join(str(item) for item in value)
+            if isinstance(value, list)
+            else str(value)
+        ).strip()
+        reject_secret_text(text)
+        return text or None
+
     def request_archive(self, dataset_id: str, reason: str) -> dict[str, Any]:
         self.dataset_detail(dataset_id)
         reason = reason.strip()
@@ -492,7 +666,11 @@ class DataManagerService:
         manifests = [item["manifest"] for item in details]
         if any(item["dataset_type"] != "OWNED_CHANNEL_DATASET" for item in manifests):
             raise ValueError("Owned Channel Data Pack accepts owned datasets only")
-        export_id = stable_id("owned_channel_data_pack", *unique_ids)
+        export_id = stable_id(
+            "owned_channel_data_pack",
+            EXPORT_REVISION,
+            *unique_ids,
+        )
         export_dir = self.root / "exports" / export_id.replace(":", "_")
         zip_path = export_dir / "owned_channel_data_pack.zip"
         if zip_path.exists():
@@ -671,9 +849,7 @@ class DataManagerService:
             "daily_metrics.csv": "DATA",
         }
         media = "text/csv" if name.endswith(".csv") else "application/json" if name.endswith(".json") else "text/markdown" if name.endswith(".md") else "text/plain"
-        rows = None
-        if name.endswith(".csv"):
-            rows = max(0, len(data.decode("utf-8").splitlines()) - 1)
+        rows = portable_row_count(name, data)
         descriptor = {
             "schema_name": "portable_file_descriptor",
             "schema_version": CONTRACT_VERSION,
