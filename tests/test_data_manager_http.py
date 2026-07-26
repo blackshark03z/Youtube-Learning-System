@@ -40,8 +40,8 @@ def test_http_owner_flow_uses_canonical_service_and_exposes_no_network_controls(
         assert status == 200
         assert health == {
             "status": "READY",
-            "mode": "OFFLINE_MANUAL_IMPORT",
-            "network_collection": False,
+            "mode": "MANUAL_IMPORT_AND_BOUNDED_LIVE_ACQUISITION",
+            "network_collection": True,
             "credential_access": False,
         }
         status, registered = request(base, "/api/channels", {

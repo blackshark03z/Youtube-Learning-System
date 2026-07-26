@@ -12,7 +12,7 @@
       <strong>Learning System</strong>
       <span>Owned Channel Data</span>
     </div>
-    <span class="mode">Offline manual import</span>
+    <span class="mode">Manual import + bounded live</span>
   </header>
   <div class="shell">
     <nav class="sidebar" aria-label="Data manager">
@@ -21,6 +21,8 @@
       <button class="nav-button" data-view="import">Import Data</button>
       <button class="nav-button" data-view="datasets">Datasets</button>
       <button class="nav-button" data-view="export">Export</button>
+      <button class="nav-button" data-view="connections">Connections</button>
+      <button class="nav-button" data-view="live">Live Acquisition</button>
     </nav>
     <main id="main-content" tabindex="-1">
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
@@ -83,6 +85,54 @@
           <div class="form-actions"><button class="primary" type="submit">Create data pack</button></div>
         </form>
         <div id="export-result" class="detail-panel" hidden></div>
+      </section>
+
+      <section class="view" id="view-connections">
+        <div class="section-heading"><div><h1>Google Connections</h1><p>Read-only access requires your personal approval in a Google browser window.</p></div></div>
+        <div class="detail-panel">
+          <h2>OAuth client configuration</h2>
+          <p id="oauth-config-status">OAuth client configuration required</p>
+          <label class="wide">Select downloaded Google OAuth client JSON<input id="oauth-client-file" type="file" accept=".json,application/json"></label>
+          <div class="form-actions"><button class="primary" id="configure-oauth">Save secure client reference</button><button id="connect-google">Connect Google / YouTube</button></div>
+          <p class="meta">Client and token material is stored in the Windows protected credential store and never enters datasets, exports, or logs.</p>
+        </div>
+        <h2>Connected accounts</h2>
+        <div class="card-grid" id="connection-list"></div>
+      </section>
+
+      <section class="view" id="view-live">
+        <div class="section-heading"><div><h1>Live Acquisition</h1><p>Owner-triggered, read-only official API collection with a visible request budget.</p></div></div>
+        <div class="form-grid">
+          <label>Connected account<select id="live-connection"></select></label>
+          <label>Discovery request budget<input id="discovery-budget" type="number" min="1" max="100" value="20"></label>
+          <div class="form-actions"><button class="primary" id="discover-channels">Discover authorized channels</button></div>
+        </div>
+        <div class="detail-panel">
+          <h2>Authorized channels</h2>
+          <div id="discovered-channel-list" class="selection-list"><p>Connect and discover channels first.</p></div>
+          <div class="form-actions"><button id="register-discovered">Register selected channels</button></div>
+        </div>
+        <div class="detail-panel">
+          <h2>Collection scope</h2>
+          <div class="form-grid">
+            <label>Registered live channel<select id="live-channel"></select></label>
+            <label>Mode<select id="live-mode"><option value="FULL">Full</option><option value="INCREMENTAL">Incremental</option></select></label>
+            <label>Start date<input id="live-start-date" type="date" required></label>
+            <label>End date<input id="live-end-date" type="date" required></label>
+            <label>Request budget<input id="live-budget" type="number" min="1" max="10000" value="100"></label>
+            <label>Retention video limit<input id="retention-limit" type="number" min="0" max="100" value="0"></label>
+            <fieldset class="wide category-fieldset"><legend>Categories</legend>
+              <label><input type="checkbox" name="live-category" value="daily_metrics" checked> Channel/video/day performance</label>
+              <label><input type="checkbox" name="live-category" value="traffic_sources"> Traffic sources</label>
+              <label><input type="checkbox" name="live-category" value="geography"> Geography</label>
+              <label><input type="checkbox" name="live-category" value="devices"> Devices</label>
+              <label><input type="checkbox" name="live-category" value="subscriber_status"> Subscriber status</label>
+              <label><input type="checkbox" name="live-category" value="retention"> Audience retention</label>
+            </fieldset>
+          </div>
+          <div class="form-actions"><button id="estimate-live">Estimate requests</button><button class="primary" id="start-live">Start bounded collection</button></div>
+          <div id="live-result" class="detail-panel" hidden></div>
+        </div>
       </section>
     </main>
   </div>

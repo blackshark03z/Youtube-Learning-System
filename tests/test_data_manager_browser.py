@@ -97,6 +97,11 @@ def test_owner_browser_flow_is_usable_offline_on_desktop_and_mobile(data_manager
         assert page.locator(".sidebar").evaluate("(node) => node.scrollWidth >= node.clientWidth")
         assert_no_horizontal_overflow(page)
         assert page.get_by_role("button", name="Import data", exact=True).is_visible()
+        page.get_by_role("button", name="Connections", exact=True).click()
+        assert page.get_by_role("heading", name="Google Connections").is_visible()
+        page.get_by_role("button", name="Live Acquisition", exact=True).click()
+        assert page.get_by_role("heading", name="Live Acquisition").is_visible()
+        assert page.get_by_role("button", name="Discover authorized channels").is_visible()
         browser.close()
 
     assert console_errors == []

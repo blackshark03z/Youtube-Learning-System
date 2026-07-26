@@ -10,6 +10,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .imports import MAX_INPUT_BYTES
+from .live.oauth import OAuthService
+from .live.provider import GoogleYouTubeProvider
+from .live.secret_store import InMemorySecretStore, WindowsCredentialStore
+from .live.service import LiveAcquisitionService
 from .service import DataManagerService
 
 
@@ -33,6 +37,14 @@ class DataManagerHandler(BaseHTTPRequestHandler):
     @property
     def service(self) -> DataManagerService:
         return self.server.service  # type: ignore[attr-defined]
+
+    @property
+    def oauth(self) -> OAuthService:
+        return self.server.oauth  # type: ignore[attr-defined]
+
+    @property
+    def live(self) -> LiveAcquisitionService:
+        return self.server.live  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args: object) -> None:
         # Request bodies and query values are deliberately excluded.
@@ -64,7 +76,7 @@ class DataManagerHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         if length > MAX_REQUEST_BYTES:
-            raise ValueError("request exceeds offline import limit")
+            raise ValueError("request exceeds the data-manager body limit")
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(body, dict):
             raise ValueError("JSON request body must be an object")
@@ -88,9 +100,21 @@ class DataManagerHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/status":
                 self._json(HTTPStatus.OK, {
                     "status": "READY",
-                    "mode": "OFFLINE_MANUAL_IMPORT",
-                    "network_collection": False,
-                    "credential_access": False,
+                    "mode": "MANUAL_IMPORT_AND_BOUNDED_LIVE_ACQUISITION",
+                    "network_collection": True,
+                    "credential_access": self.oauth.client_status()["configured"],
+                })
+                return
+            if parsed.path == "/api/oauth/status":
+                self._json(HTTPStatus.OK, self.oauth.client_status())
+                return
+            if parsed.path == "/api/oauth/connections":
+                self._json(HTTPStatus.OK, {"connections": self.oauth.list_connections()})
+                return
+            if parsed.path == "/api/oauth/discoveries":
+                connection_id = parse_qs(parsed.query).get("connection_id", [""])[0]
+                self._json(HTTPStatus.OK, {
+                    "channels": self.live._discoveries().get("connections", {}).get(connection_id, {}).get("channels", [])
                 })
                 return
             if parsed.path == "/api/channels":
@@ -110,6 +134,9 @@ class DataManagerHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "datasets"]:
                 self._json(HTTPStatus.OK, self.service.dataset_detail(parts[2]))
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "live"] and parts[2] == "jobs":
+                self._json(HTTPStatus.OK, self.live.job_status(parts[3]))
+                return
             if len(parts) == 4 and parts[:2] == ["api", "exports"] and parts[3] == "download":
                 export_dir = self.service.root / "exports" / parts[2].replace(":", "_")
                 path = export_dir / "owned_channel_data_pack.zip"
@@ -122,6 +149,27 @@ class DataManagerHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                return
+            if parsed.path == "/oauth/callback":
+                query = parse_qs(parsed.query)
+                try:
+                    result = self.oauth.callback(
+                        query.get("state", [""])[0],
+                        query.get("code", [None])[0],
+                        query.get("error", [None])[0],
+                    )
+                    self._html(
+                        HTTPStatus.OK,
+                        "<!doctype html><title>Learning System connected</title>"
+                        "<h1>Google access connected</h1><p>You may close this window and return to Learning System.</p>"
+                        f"<p>Connection status: {result['status']}</p>",
+                    )
+                except ValueError as exc:
+                    self._html(
+                        HTTPStatus.BAD_REQUEST,
+                        "<!doctype html><title>Learning System OAuth</title>"
+                        f"<h1>Connection was not completed</h1><p>{self._escape_html(str(exc))}</p>",
+                    )
                 return
             if parsed.path.startswith("/api/"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "route not found"})
@@ -137,6 +185,61 @@ class DataManagerHandler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             parts = self._parts()
             body = self._body()
+            if path == "/api/oauth/configure":
+                payload = body.get("client_config")
+                if not isinstance(payload, dict):
+                    raise ValueError("OAuth client configuration required")
+                self._json(HTTPStatus.OK, self.oauth.configure_client(payload))
+                return
+            if path == "/api/oauth/connect":
+                self._json(HTTPStatus.OK, self.oauth.begin())
+                return
+            if path == "/api/oauth/cancel":
+                self._json(HTTPStatus.OK, self.oauth.cancel(str(body.get("state", "")) or None))
+                return
+            if path == "/api/oauth/disconnect":
+                self._json(HTTPStatus.OK, self.oauth.disconnect(
+                    str(body.get("connection_id", "")),
+                    bool(body.get("revoke_google", False)),
+                ))
+                return
+            if path == "/api/oauth/discover":
+                result = self.live.discover_channels(
+                    str(body.get("connection_id", "")),
+                    int(body.get("request_budget", 20)),
+                )
+                self._json(HTTPStatus.OK, result)
+                return
+            if path == "/api/live/register":
+                results = self.live.register_discovered_channels(
+                    str(body.get("connection_id", "")),
+                    [str(item) for item in body.get("channel_ids", [])],
+                )
+                self._json(HTTPStatus.OK, {"channels": results})
+                return
+            if path == "/api/live/estimate":
+                self._json(HTTPStatus.OK, self.live.estimate(
+                    str(body.get("connection_id", "")),
+                    [str(item) for item in body.get("channel_ids", [])],
+                    [str(item) for item in body.get("categories", [])],
+                    int(body.get("retention_video_limit", 0)),
+                ))
+                return
+            if path in {"/api/live/collect", "/api/live/resume"}:
+                result = self.live.collect(
+                    str(body.get("connection_id", "")),
+                    str(body.get("studio_channel_id", "")),
+                    str(body.get("start_date", "")),
+                    str(body.get("end_date", "")),
+                    [str(item) for item in body.get("categories", [])],
+                    int(body.get("request_budget", 1)),
+                    str(body.get("mode", "FULL")),
+                    str(body.get("parent_dataset_id", "")) or None,
+                    int(body.get("retention_video_limit", 0)),
+                    str(body.get("resume_job_id", "")) or None,
+                )
+                self._json(HTTPStatus.CREATED, result)
+                return
             if path == "/api/channels":
                 result = self.service.register_channel(
                     str(body.get("display_name", "")),
@@ -205,24 +308,76 @@ class DataManagerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _html(self, status: int, content: str) -> None:
+        payload = content.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    @staticmethod
+    def _escape_html(value: str) -> str:
+        return (
+            value.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+            .replace("'", "&#39;")
+        )
+
 
 class LearningDataManagerServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], service: DataManagerService):
+    def __init__(
+        self,
+        address: tuple[str, int],
+        service: DataManagerService,
+        oauth: OAuthService | None = None,
+        live: LiveAcquisitionService | None = None,
+    ):
         super().__init__(address, DataManagerHandler)
         self.service = service
+        self.oauth = oauth or OAuthService(
+            service.root,
+            port=address[1],
+            store=InMemorySecretStore(),
+            browser_open=lambda _url: False,
+        )
+        self.live = live or LiveAcquisitionService(
+            service,
+            self.oauth,
+            lambda connection_id: (_ for _ in ()).throw(
+                ValueError("live provider is not configured for this server")
+            ),
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Learning System offline owned-data manager")
+    parser = argparse.ArgumentParser(description="Learning System owned-channel data manager")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument("--runtime-root", default=None)
     args = parser.parse_args(argv)
     if args.host not in {"127.0.0.1", "localhost"}:
-        parser.error("the offline data manager may bind only to loopback")
-    server = LearningDataManagerServer((args.host, args.port), DataManagerService(args.runtime_root))
+        parser.error("the owned-channel data manager may bind only to loopback")
+    service = DataManagerService(args.runtime_root)
+    oauth = OAuthService(
+        service.root,
+        port=args.port,
+        store=WindowsCredentialStore(),
+    )
+    server = LearningDataManagerServer(
+        (args.host, args.port),
+        service,
+        oauth=oauth,
+        live=LiveAcquisitionService(
+            service,
+            oauth,
+            lambda connection_id: GoogleYouTubeProvider(oauth, connection_id),
+        ),
+    )
     print(f"Learning data manager listening on http://{args.host}:{args.port}")
     try:
         server.serve_forever()

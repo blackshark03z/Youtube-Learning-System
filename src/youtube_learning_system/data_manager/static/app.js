@@ -1,6 +1,14 @@
 "use strict";
 
-const state = { channels: [], datasets: [], pendingImport: null };
+const state = {
+  channels: [],
+  datasets: [],
+  connections: [],
+  oauthStatus: { configured: false },
+  discovered: [],
+  liveJobContext: null,
+  pendingImport: null,
+};
 const byId = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
@@ -70,6 +78,33 @@ function render() {
       <span><strong>${escapeHtml(channelName(item.included_channels[0].studio_channel_id))}</strong><br>
       ${escapeHtml(item.data_date_range.start_date)} to ${escapeHtml(item.data_date_range.end_date)}
       <span class="machine-value">${escapeHtml(item.dataset_id)}</span></span></label>`).join("") : "<p>Import at least one dataset before exporting.</p>";
+
+  byId("oauth-config-status").textContent = state.oauthStatus.configured
+    ? "OAuth client configured securely. Read-only scopes are fixed."
+    : "OAuth client configuration required";
+  byId("connection-list").innerHTML = state.connections.length ? state.connections.map((item) => `
+    <article class="card"><h3>Connected Google account</h3>
+      <span class="badge">${escapeHtml(item.status)}</span>
+      <p>${escapeHtml((item.granted_scopes || []).join(", "))}</p>
+      <p>${item.discovered_channels?.length || 0} discovered channel(s)</p>
+      <div class="card-actions"><button data-discover-connection="${escapeHtml(item.connection_id)}">Discover channels</button>
+      <button data-disconnect-connection="${escapeHtml(item.connection_id)}">Disconnect locally</button>
+      <button data-revoke-connection="${escapeHtml(item.connection_id)}">Revoke Google access</button></div>
+    </article>`).join("") : "<p>No Google connections are stored.</p>";
+  const activeConnections = state.connections.filter((item) => item.status === "ACTIVE");
+  byId("live-connection").innerHTML = activeConnections.length
+    ? activeConnections.map((item) => `<option value="${escapeHtml(item.connection_id)}">Connected account (${escapeHtml(item.status)})</option>`).join("")
+    : '<option value="">Connect an account first</option>';
+  const liveChannels = state.channels.filter((item) => item.live_connection_id);
+  byId("live-channel").innerHTML = liveChannels.length
+    ? liveChannels.map((item) => `<option value="${escapeHtml(item.channel.studio_channel_id)}">${escapeHtml(item.channel.display_name)}</option>`).join("")
+    : '<option value="">Register an authorized channel first</option>';
+  byId("discovered-channel-list").innerHTML = state.discovered.length ? state.discovered.map((item) => `
+    <label class="selection-row"><input type="checkbox" name="discovered_channel_id" value="${escapeHtml(item.channel_id)}">
+      <span><strong>${escapeHtml(item.display_name)}</strong><br>
+      <span class="machine-value">${escapeHtml(item.channel_id)}</span>
+      <span class="meta">${escapeHtml(item.statistics?.videoCount || 0)} public videos reported</span></span></label>`).join("")
+    : "<p>Connect and discover channels first.</p>";
 }
 
 function datasetCard(item) {
@@ -86,9 +121,16 @@ function datasetCard(item) {
 }
 
 async function refresh() {
-  const [channels, datasets] = await Promise.all([api("/api/channels"), api("/api/datasets")]);
+  const [channels, datasets, oauthStatus, connections] = await Promise.all([
+    api("/api/channels"),
+    api("/api/datasets"),
+    api("/api/oauth/status"),
+    api("/api/oauth/connections"),
+  ]);
   state.channels = channels.channels;
   state.datasets = datasets.datasets;
+  state.oauthStatus = oauthStatus;
+  state.connections = connections.connections;
   render();
 }
 
@@ -138,8 +180,8 @@ document.addEventListener("click", async (event) => {
         <div><dt>Freshness</dt><dd>${escapeHtml(coverage.freshness_status)}</dd></div>
         <div><dt>Integrity</dt><dd>${escapeHtml(manifest.integrity_status)}</dd></div>
         <div><dt>Collection status</dt><dd>${escapeHtml(detail.job.lifecycle_status)}</dd></div>
-        <div><dt>Source import</dt><dd>${escapeHtml(detail.execution.source_name)}</dd></div>
-        <div><dt>Source checksum</dt><dd class="machine-value" title="${escapeHtml(detail.execution.source_sha256)}">${escapeHtml(detail.execution.source_sha256)}</dd></div>
+        <div><dt>Source</dt><dd>${escapeHtml(detail.execution.source_name || detail.execution.provider || detail.execution.source_classification || "Unknown")}</dd></div>
+        <div><dt>Source checksum</dt><dd class="machine-value" title="${escapeHtml(detail.execution.source_sha256 || "")}">${escapeHtml(detail.execution.source_sha256 || "Not applicable")}</dd></div>
       </dl><span class="machine-value" title="${escapeHtml(manifest.dataset_id)}">${escapeHtml(manifest.dataset_id)}</span>
       <div class="card-actions"><button data-archive="${escapeHtml(manifest.dataset_id)}">Request archive</button></div>`;
       byId("dataset-detail").hidden = false;
@@ -155,6 +197,35 @@ document.addEventListener("click", async (event) => {
         method: "POST", body: JSON.stringify({ reason }),
       });
       notice("Archive request recorded. The immutable dataset was not deleted.");
+    } catch (error) { notice(error.message, true); }
+  }
+  const discoverButton = event.target.closest("[data-discover-connection]");
+  if (discoverButton) {
+    try {
+      const result = await api("/api/oauth/discover", {
+        method: "POST",
+        body: JSON.stringify({ connection_id: discoverButton.dataset.discoverConnection, request_budget: 20 }),
+      });
+      state.discovered = result.channels;
+      render();
+      showView("live");
+      notice(`${result.channels.length} authorized channel(s) discovered.`);
+    } catch (error) { notice(error.message, true); }
+  }
+  const disconnectButton = event.target.closest("[data-disconnect-connection]");
+  const revokeButton = event.target.closest("[data-revoke-connection]");
+  if (disconnectButton || revokeButton) {
+    const target = disconnectButton || revokeButton;
+    try {
+      await api("/api/oauth/disconnect", {
+        method: "POST",
+        body: JSON.stringify({
+          connection_id: target.dataset[disconnectButton ? "disconnectConnection" : "revokeConnection"],
+          revoke_google: Boolean(revokeButton),
+        }),
+      });
+      await refresh();
+      notice(revokeButton ? "Google access revoked and local reference removed." : "Local connection disconnected.");
     } catch (error) { notice(error.message, true); }
   }
 });
@@ -242,6 +313,121 @@ byId("export-form").addEventListener("submit", async (event) => {
       <p>${result.manifest.source_datasets.length} source dataset(s), ${result.manifest.files.length} described files.</p>
       <a class="download" href="${escapeHtml(result.download_url)}">Download ZIP</a>`;
     panel.hidden = false;
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("configure-oauth").addEventListener("click", async () => {
+  const file = byId("oauth-client-file").files[0];
+  if (!file) { notice("Select the downloaded OAuth client JSON first.", true); return; }
+  try {
+    const clientConfig = JSON.parse(await file.text());
+    await api("/api/oauth/configure", { method: "POST", body: JSON.stringify({ client_config: clientConfig }) });
+    await refresh();
+    notice("OAuth client reference saved in the protected credential store.");
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("connect-google").addEventListener("click", async () => {
+  try {
+    await api("/api/oauth/connect", { method: "POST", body: "{}" });
+    notice("Browser consent opened. Approve read-only Google access personally, then return here.");
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("discover-channels").addEventListener("click", async () => {
+  const connectionId = byId("live-connection").value;
+  if (!connectionId) { notice("Connect a Google account first.", true); return; }
+  try {
+    const result = await api("/api/oauth/discover", {
+      method: "POST",
+      body: JSON.stringify({ connection_id: connectionId, request_budget: Number(byId("discovery-budget").value) }),
+    });
+    state.discovered = result.channels;
+    render();
+    notice(`${result.channels.length} authorized channel(s) discovered.`);
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("register-discovered").addEventListener("click", async () => {
+  const connectionId = byId("live-connection").value;
+  const channelIds = [...document.querySelectorAll("input[name=discovered_channel_id]:checked")].map((item) => item.value);
+  try {
+    await api("/api/live/register", {
+      method: "POST",
+      body: JSON.stringify({ connection_id: connectionId, channel_ids: channelIds }),
+    });
+    await refresh();
+    notice("Authorized channels registered for live collection.");
+  } catch (error) { notice(error.message, true); }
+});
+
+function liveScope() {
+  return {
+    connection_id: byId("live-connection").value,
+    channel_ids: [...document.querySelectorAll("#discovered-channel-list input:checked")].map((item) => item.value),
+    categories: [...document.querySelectorAll("input[name=live-category]:checked")].map((item) => item.value),
+    retention_video_limit: Number(byId("retention-limit").value),
+  };
+}
+
+byId("estimate-live").addEventListener("click", async () => {
+  try {
+    const scope = liveScope();
+    const result = await api("/api/live/estimate", { method: "POST", body: JSON.stringify(scope) });
+    byId("live-result").textContent = `Estimated lower-bound requests: ${result.estimated_requests_lower_bound}; videos: ${result.estimated_video_count}.`;
+    byId("live-result").hidden = false;
+  } catch (error) { notice(error.message, true); }
+});
+
+byId("start-live").addEventListener("click", async () => {
+  const channelId = byId("live-channel").value;
+  if (!channelId) { notice("Register an authorized channel first.", true); return; }
+  const categories = [...document.querySelectorAll("input[name=live-category]:checked")].map((item) => item.value);
+  try {
+    const result = await api("/api/live/collect", {
+      method: "POST",
+      body: JSON.stringify({
+        connection_id: byId("live-connection").value,
+        studio_channel_id: channelId,
+        start_date: byId("live-start-date").value,
+        end_date: byId("live-end-date").value,
+        categories,
+        request_budget: Number(byId("live-budget").value),
+        mode: byId("live-mode").value,
+        retention_video_limit: Number(byId("retention-limit").value),
+      }),
+    });
+    state.liveJobContext = {
+      connection_id: byId("live-connection").value,
+      studio_channel_id: channelId,
+      start_date: byId("live-start-date").value,
+      end_date: byId("live-end-date").value,
+      categories,
+      request_budget: Number(byId("live-budget").value),
+      mode: byId("live-mode").value,
+      retention_video_limit: Number(byId("retention-limit").value),
+    };
+    byId("live-result").innerHTML = `<p>Job ${escapeHtml(result.job_id)}: <strong>${escapeHtml(result.status)}</strong></p>
+      <p>Requests ${result.request_count}/${result.request_budget}; retries ${result.retry_count}; failures ${escapeHtml((result.failures || []).join(", ") || "none")}.</p>
+      ${result.dataset ? "" : `<button data-resume-job="${escapeHtml(result.job_id)}">Resume this job</button>`}`;
+    byId("live-result").hidden = false;
+    await refresh();
+    notice(result.dataset ? "Live dataset created." : "Collection stopped with a resumable checkpoint.");
+  } catch (error) { notice(error.message, true); }
+});
+
+document.addEventListener("click", async (event) => {
+  const resume = event.target.closest("[data-resume-job]");
+  if (!resume || !state.liveJobContext) return;
+  try {
+    const result = await api("/api/live/resume", {
+      method: "POST",
+      body: JSON.stringify({ ...state.liveJobContext, resume_job_id: resume.dataset.resumeJob }),
+    });
+    byId("live-result").innerHTML = `<p>Job ${escapeHtml(result.job_id)}: <strong>${escapeHtml(result.status)}</strong></p>
+      <p>Requests ${result.request_count}/${result.request_budget}; retries ${result.retry_count}; failures ${escapeHtml((result.failures || []).join(", ") || "none")}.</p>`;
+    await refresh();
+    notice(result.dataset ? "Live dataset created from the resumed checkpoint." : "Collection remains resumable.");
   } catch (error) { notice(error.message, true); }
 });
 

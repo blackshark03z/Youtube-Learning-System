@@ -452,13 +452,18 @@ class DataManagerService:
         path = self.root / "datasets" / dataset_id.replace(":", "_")
         if not path.is_dir():
             raise ValueError("dataset was not found")
-        return {
+        detail = {
             "manifest": read_json(path / "dataset_manifest.json"),
             "coverage": read_json(path / "coverage_report.json"),
             "job": read_json(path / "collection_job.json"),
-            "execution": read_json(path / "import_execution.json"),
-            "source_descriptor": read_json(path / "original_input_descriptor.json"),
         }
+        if (path / "import_execution.json").exists():
+            detail["execution"] = read_json(path / "import_execution.json")
+            detail["source_descriptor"] = read_json(path / "original_input_descriptor.json")
+        else:
+            detail["execution"] = read_json(path / "live_execution.json")
+            detail["source_descriptor"] = read_json(path / "source_descriptor.json")
+        return detail
 
     def request_archive(self, dataset_id: str, reason: str) -> dict[str, Any]:
         self.dataset_detail(dataset_id)
@@ -559,52 +564,99 @@ class DataManagerService:
         writer.writeheader()
         for channel in channels:
             writer.writerow({key: channel.get(key) or "" for key in writer.fieldnames})
-        daily_parts: list[str] = []
-        video_rows: set[str] = set()
-        missing_parts: list[str] = []
+        daily_parts: list[tuple[str, bytes]] = []
+        video_parts: list[tuple[str, bytes]] = []
+        missing_parts: list[tuple[str, bytes]] = []
         coverages: list[dict[str, Any]] = []
+        optional_parts: dict[str, list[tuple[str, bytes]]] = {}
+        retention_parts: dict[str, bytes] = {}
+        has_live_dataset = any(
+            item["manifest"]["data_access_classification"] == "OWNED_AUTHORIZED"
+            for item in details
+        )
         for index, detail in enumerate(details):
             dataset_dir = self.root / "datasets" / detail["manifest"]["dataset_id"].replace(":", "_")
-            daily = (dataset_dir / "normalized" / "daily_metrics.csv").read_text(encoding="utf-8")
-            videos = (dataset_dir / "normalized" / "videos.csv").read_text(encoding="utf-8")
-            missing = (dataset_dir / "normalized" / "missing_data.csv").read_text(encoding="utf-8")
-            daily_parts.append(daily if index == 0 else "\n".join(daily.splitlines()[1:]) + "\n")
-            video_rows.update(videos.splitlines()[1:])
-            missing_parts.append(missing if index == 0 else "\n".join(missing.splitlines()[1:]) + "\n")
+            dataset_id = detail["manifest"]["dataset_id"]
+            daily_parts.append((dataset_id, (dataset_dir / "normalized" / "daily_metrics.csv").read_bytes()))
+            video_parts.append((dataset_id, (dataset_dir / "normalized" / "videos.csv").read_bytes()))
+            missing_parts.append((dataset_id, (dataset_dir / "normalized" / "missing_data.csv").read_bytes()))
+            for path in (dataset_dir / "normalized").glob("*.csv"):
+                if path.name in {"daily_metrics.csv", "videos.csv", "missing_data.csv"}:
+                    continue
+                optional_parts.setdefault(path.name, []).append((dataset_id, path.read_bytes()))
+            for path in (dataset_dir / "normalized" / "retention").glob("*.csv") if (dataset_dir / "normalized" / "retention").exists() else []:
+                retention_parts[f"retention/{dataset_id.replace(':', '_')}_{path.name}"] = path.read_bytes()
             coverages.append(detail["coverage"])
-        videos_header = "studio_channel_id,youtube_channel_id,video_id\n"
+        daily_data = self._merge_csv(daily_parts, has_live_dataset)
+        videos_data = self._merge_csv(video_parts, has_live_dataset)
+        missing_data = self._merge_csv(missing_parts, has_live_dataset)
         dictionary = (
             "field,classification,description\n"
-            "views,OBSERVED_EVIDENCE,Owner-supplied view count; zero is a valid observed value.\n"
-            "impressions,OBSERVED_EVIDENCE,Owner-supplied impression count.\n"
-            "ctr,OBSERVED_EVIDENCE,Owner-supplied click-through rate.\n"
-            "observed_date,OBSERVED_EVIDENCE,Date attached to the supplied metric row.\n"
+            "views,OBSERVED_EVIDENCE,Imported or authorized channel view count; zero is a valid value.\n"
+            "estimatedMinutesWatched,OBSERVED_EVIDENCE,Authorized Analytics report metric when present.\n"
+            "observed_date,OBSERVED_EVIDENCE,Date attached to a supplied or authorized metric row.\n"
             "missing status,DATA_BOUNDARY,UNAVAILABLE means absent from the supplied file.\n"
         )
         readme = (
             "# Owned Channel Data Pack\n\n"
-            "This offline pack contains manually supplied data for channels registered as owned. "
-            "It contains no provider collection, credentials, diagnosis, or automatic Research writeback.\n"
+            "This pack contains owned-channel data from the explicitly labeled manual "
+            "or authorized source datasets. It contains no credentials, diagnosis, "
+            "or automatic Research writeback.\n"
         )
         guide = (
             "# AI Analysis Guide\n\n"
             "Separate output into OBSERVED_EVIDENCE, HYPOTHESES, and RECOMMENDATIONS.\n\n"
-            "- Treat CSV values as owner-supplied observations, not independently verified facts.\n"
+            "- Treat CSV values as imported or authorized observations, not independently verified causal facts.\n"
             "- Treat technical calculations as derived fields, not observations.\n"
             "- Preserve missing-data boundaries and distinguish missing values from numeric zero.\n"
             "- Do not declare a causal explanation, diagnosis, or win from this pack alone.\n"
             "- External analysis is unverified; automatic Research writeback is forbidden.\n"
         )
-        return {
+        members = {
             "README.md": readme.encode("utf-8"),
             "AI_ANALYSIS_GUIDE.md": guide.encode("utf-8"),
             "data_dictionary.csv": dictionary.encode("utf-8"),
             "coverage_report.json": canonical_json({"schema_name": "owned_export_coverage_index", "schema_version": "1.0.0", "reports": coverages}).encode("utf-8"),
             "channels.csv": channel_stream.getvalue().encode("utf-8"),
-            "videos.csv": (videos_header + "\n".join(sorted(row for row in video_rows if row)) + "\n").encode("utf-8"),
-            "missing_data.csv": "".join(missing_parts).encode("utf-8"),
-            "daily_metrics.csv": "".join(daily_parts).encode("utf-8"),
+            "videos.csv": videos_data,
+            "missing_data.csv": missing_data,
+            "daily_metrics.csv": daily_data,
         }
+        for name, parts in optional_parts.items():
+            members[name] = self._merge_csv(parts, has_live_dataset)
+        members.update(retention_parts)
+        return members
+
+    @staticmethod
+    def _merge_csv(parts: list[tuple[str, bytes]], preserve_manual_bytes: bool) -> bytes:
+        if not parts:
+            return b""
+        if preserve_manual_bytes is False and all(
+            parts[0][1].decode("utf-8").splitlines()[0]
+            == data.decode("utf-8").splitlines()[0]
+            for _, data in parts
+        ):
+            first = parts[0][1].decode("utf-8")
+            return (first + "\n".join(
+                line for _, data in parts for line in data.decode("utf-8").splitlines()[1:] if line
+            ) + "\n").encode("utf-8")
+        rows: list[dict[str, str]] = []
+        columns: list[str] = []
+        for dataset_id, data in parts:
+            reader = csv.DictReader(io.StringIO(data.decode("utf-8")))
+            local_columns = reader.fieldnames or []
+            if "dataset_id" not in columns:
+                columns.append("dataset_id")
+            for column in local_columns:
+                if column not in columns:
+                    columns.append(column)
+            rows.extend({"dataset_id": dataset_id, **row} for row in reader)
+        stream = io.StringIO(newline="")
+        writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({column: row.get(column, "") for column in columns})
+        return stream.getvalue().encode("utf-8")
 
     def _descriptor(self, name: str, data: bytes, manifests: list[dict[str, Any]]) -> dict[str, Any]:
         role_map = {
@@ -625,7 +677,7 @@ class DataManagerService:
         descriptor = {
             "schema_name": "portable_file_descriptor",
             "schema_version": CONTRACT_VERSION,
-            "role": role_map[name],
+            "role": role_map.get(name, "DATA"),
             "storage_location": name,
             "media_type": media,
             "file_format": Path(name).suffix.lstrip(".").upper() or "TEXT",
@@ -634,11 +686,23 @@ class DataManagerService:
             "row_count": rows,
             "studio_channel_ids": sorted({item["included_channels"][0]["studio_channel_id"] for item in manifests}),
             "dataset_ids": sorted(item["dataset_id"] for item in manifests),
-            "data_access_classification": "MANUAL_IMPORT",
-            "data_origin_classification": "DOCUMENTATION" if name.endswith(".md") else "MANUAL_IMPORTED_DATA",
+            "data_access_classification": self._descriptor_access(manifests),
+            "data_origin_classification": (
+                "DOCUMENTATION" if name.endswith(".md")
+                else "DERIVED_TECHNICAL_FIELDS"
+                if len({item["data_access_classification"] for item in manifests}) > 1
+                else "OWNED_AUTHORIZED_DATA"
+                if manifests[0]["data_access_classification"] == "OWNED_AUTHORIZED"
+                else "MANUAL_IMPORTED_DATA"
+            ),
             "evidence_status": "NOT_APPLICABLE" if name.endswith(".md") or name == "checksums.sha256" else "UNVERIFIED",
             "approval_status": "NOT_REQUIRED",
             "automatic_research_writeback": False,
             "compression": None,
         }
         return self.contracts.validate("portable_file_descriptor", descriptor)
+
+    @staticmethod
+    def _descriptor_access(manifests: list[dict[str, Any]]) -> str:
+        access = {item["data_access_classification"] for item in manifests}
+        return next(iter(access)) if len(access) == 1 else "MIXED_NOT_MERGED"

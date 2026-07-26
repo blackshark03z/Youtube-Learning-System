@@ -1,8 +1,8 @@
 # Owned Channel Data Manager
 
-Status: `OFFLINE_MANUAL_IMPORT_SLICE_IMPLEMENTED`
+Status: `LIVE_ACQUISITION_CORE_IMPLEMENTED`
 
-The Learning-owned data manager provides one bounded owner flow:
+The Learning-owned data manager provides two bounded owner flows:
 
 1. Register a channel controlled by the owner.
 2. Select that channel and preview a local `analytics_snapshot/1.0.0` JSON,
@@ -11,6 +11,12 @@ The Learning-owned data manager provides one bounded owner flow:
    report, and sanitized import execution record.
 4. Review dataset history and missing-data boundaries.
 5. Select one or more owned datasets and download an Owned Channel Data Pack.
+6. Configure a Google OAuth desktop client, complete owner consent in the
+   system browser, discover authorized channels, and register selected
+   channels without exposing tokens to the UI.
+7. Estimate and run one bounded read-only collection using YouTube Data API v3
+   and targeted YouTube Analytics reports. Checkpoints support a bounded
+   resume after quota exhaustion or an unavailable report.
 
 Run the Learning UI through Studio Control:
 
@@ -38,6 +44,30 @@ dataset.
 The data manager validates exact copies of the Studio-owned Milestone 1 draft
 contracts under `contracts/milestone1/0.1.0-draft`. The copy manifest records
 the source commit and SHA-256 for each schema.
+
+## Live Acquisition
+
+Live access is Learning-owned and read-only. The owner supplies an OAuth client
+JSON through the local UI; the client reference and refresh tokens are kept in
+Windows Credential Manager and are never returned by the API or written to an
+export. The flow uses loopback redirect, PKCE S256, state validation, and
+revocation. Automated tests use an in-memory secret store and fake provider, so
+they make no external calls and use no owner credential.
+
+The supported live collection boundary is intentionally narrow:
+
+- authorized channel discovery through `channels.list`;
+- uploads playlist catalog through `playlistItems.list`;
+- batched video metadata through `videos.list`;
+- daily metrics, traffic sources, geography, devices, and subscriber-status
+  reports through targeted Analytics queries;
+- retention for a bounded number of videos, one video per request;
+- immutable `OWNED_AUTHORIZED` datasets, coverage, checkpoint, lineage, and
+  secret-free Owned Channel Data Pack export.
+
+Reporting API bulk jobs, competitor collection, scheduler/queue execution,
+captions, comments, media download, embedded analysis, Research writeback,
+combined exports, and write operations remain outside this slice.
 
 ## Accepted Input
 
@@ -78,10 +108,8 @@ write automatically to Research.
 
 ## Explicitly Not Implemented
 
-- OAuth or YouTube APIs
-- credentials or secret storage
-- provider/network collection
-- retries, queues, workers, or schedulers
+- YouTube Reporting API bulk jobs
+- queues, workers, or schedulers
 - competitor data
 - diagnosis, win classification, or AI analysis in the data manager
 - Research writeback or combined exports
