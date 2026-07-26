@@ -434,6 +434,7 @@ class LiveAcquisitionService:
         for video_id in videos:
             key = f"retention:{video_id}"
             report = state["reports"].setdefault(key, {"status": "RUNNING", "rows": []})
+            report["video_id"] = video_id
             if report["status"] != "RUNNING":
                 continue
             params = {
@@ -451,9 +452,18 @@ class LiveAcquisitionService:
                 self._report_failure(state, report, key, error)
                 self._persist_state(state_path, state)
                 continue
-            report["rows"] = self._response_rows(payload)
-            report["video_id"] = video_id
-            report["status"] = "COMPLETED"
+            rows = self._response_rows(payload)
+            report["rows"] = rows
+            if rows:
+                report["status"] = "COMPLETED"
+                report.pop("reason_code", None)
+            else:
+                report["status"] = "UNAVAILABLE"
+                report["reason_code"] = "EMPTY_OFFICIAL_RESPONSE"
+                self._record_failure(state, "retention")
+                state["warnings"].append(
+                    f"retention video {video_id} returned no official rows."
+                )
             self._persist_state(state_path, state)
 
     def _call(self, state: dict[str, Any], function: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -486,9 +496,74 @@ class LiveAcquisitionService:
         state: dict[str, Any], report: dict[str, Any], category: str, error: ProviderError,
     ) -> None:
         report["status"] = "UNSUPPORTED" if error.unsupported else "FAILED"
+        report["reason_code"] = (
+            "UNSUPPORTED_OFFICIAL_REPORT"
+            if error.unsupported
+            else "BOUNDED_RETRIES_EXHAUSTED"
+        )
         report["error"] = "unsupported_or_unavailable"
         state["warnings"].append(f"{category} was unavailable or unsupported.")
-        state["failures"].append(category)
+        LiveAcquisitionService._record_failure(
+            state,
+            "retention" if category.startswith("retention:") else category,
+        )
+
+    @staticmethod
+    def _record_failure(state: dict[str, Any], category: str) -> None:
+        if category not in state["failures"]:
+            state["failures"].append(category)
+
+    @staticmethod
+    def _retention_summary(state: dict[str, Any]) -> dict[str, Any]:
+        reports = [
+            report for key, report in state["reports"].items()
+            if key.startswith("retention:")
+        ]
+        counts = {
+            "attempted": len(reports),
+            "collected": sum(report.get("status") == "COMPLETED" for report in reports),
+            "unavailable": sum(report.get("status") == "UNAVAILABLE" for report in reports),
+            "unsupported": sum(report.get("status") == "UNSUPPORTED" for report in reports),
+            "failed": sum(report.get("status") == "FAILED" for report in reports),
+        }
+        if not reports:
+            status = "NOT_REQUESTED"
+        elif counts["collected"] == len(reports):
+            status = "COMPLETED"
+        elif counts["unsupported"] == len(reports):
+            status = "UNSUPPORTED"
+        elif counts["unavailable"] == len(reports):
+            status = "UNAVAILABLE"
+        elif counts["failed"] and not counts["collected"]:
+            status = "FAILED"
+        else:
+            status = "PARTIAL"
+        return {"status": status, "counts": counts, "reports": reports}
+
+    @staticmethod
+    def _retention_summary_text(summary: dict[str, Any]) -> str:
+        counts = summary["counts"]
+        video_ids = [
+            str(report.get("video_id"))
+            for report in summary["reports"]
+            if report.get("video_id")
+        ]
+        suffix = f"; video_ids={','.join(video_ids)}" if video_ids else ""
+        return (
+            "retention attempts: "
+            f"attempted={counts['attempted']}; "
+            f"collected={counts['collected']}; "
+            f"unavailable={counts['unavailable']}; "
+            f"unsupported={counts['unsupported']}; "
+            f"failed={counts['failed']}"
+            f"{suffix}"
+        )
+
+    @staticmethod
+    def _retention_reason(report: dict[str, Any]) -> str:
+        reason = str(report.get("reason_code") or "NOT_RETURNED")
+        video_id = report.get("video_id")
+        return f"{reason} (video_id={video_id})" if video_id else reason
 
     @staticmethod
     def _persist_state(path: Path, state: dict[str, Any]) -> None:
@@ -514,24 +589,31 @@ class LiveAcquisitionService:
             if category in REPORTS
         }
         if "retention" in state["categories"]:
-            retention_reports = [
-                report for key, report in state["reports"].items()
-                if key.startswith("retention:")
-            ]
-            status_by_category["retention"] = (
-                "COMPLETED"
-                if retention_reports and all(
-                    report.get("status") == "COMPLETED"
-                    for report in retention_reports
-                )
-                else "UNAVAILABLE"
-            )
+            retention_summary = self._retention_summary(state)
+            status_by_category["retention"] = retention_summary["status"]
+        else:
+            retention_summary = None
         collected = [category for category, status in status_by_category.items() if status == "COMPLETED"]
         unsupported = [category for category, status in status_by_category.items() if status == "UNSUPPORTED"]
         unavailable = [
             category for category, status in status_by_category.items()
-            if status in {"FAILED", "UNAVAILABLE"} and category not in unsupported
+            if status in {"FAILED", "NOT_REQUESTED", "PARTIAL", "UNAVAILABLE"} and category not in unsupported
         ]
+        partial_collections = [
+            {
+                "category": category,
+                "reason": (
+                    self._retention_summary_text(retention_summary)
+                    if category == "retention" and retention_summary
+                    else "The official report was unavailable or failed after bounded retries."
+                ),
+            }
+            for category, status in status_by_category.items()
+            if status in {"FAILED", "PARTIAL"}
+        ]
+        warnings = list(state["warnings"])
+        if retention_summary is not None:
+            warnings.append(self._retention_summary_text(retention_summary))
         coverage = self.data_manager.contracts.validate("coverage_report", {
             "schema_name": "coverage_report",
             "schema_version": CONTRACT_VERSION,
@@ -543,10 +625,7 @@ class LiveAcquisitionService:
             "unavailable_data_categories": unavailable,
             "unsupported_data_categories": unsupported,
             "permission_failures": [],
-            "partial_collections": [
-                {"category": category, "reason": "The official report was unavailable or failed after bounded retries."}
-                for category in state["failures"]
-            ],
+            "partial_collections": partial_collections,
             "channel_coverage": [{
                 "studio_channel_id": state["studio_channel_id"],
                 "video_count": len(state["catalog"]["videos"]),
@@ -559,7 +638,7 @@ class LiveAcquisitionService:
                 {"category": category, "status": "COLLECTED" if category in collected else "UNSUPPORTED" if category in unsupported else "UNAVAILABLE", "zero_value_count": 0}
                 for category in state["categories"]
             ],
-            "warnings": state["warnings"],
+            "warnings": warnings,
             "collection_errors": [],
             "created_at": timestamp,
         })
@@ -608,10 +687,9 @@ class LiveAcquisitionService:
             "row_count": len(self._daily_rows(state)),
             "completeness_status": "PARTIAL" if unavailable or unsupported or state["failures"] else "COMPLETE",
             "freshness_status": coverage["freshness_status"],
-            "missing_data": [
-                {"category": category, "status": "UNSUPPORTED" if category in unsupported else "UNAVAILABLE", "reason": "Not returned by the authorized official report."}
-                for category in unsupported + unavailable
-            ],
+            "missing_data": self._missing_manifest_entries(
+                state, unsupported, unavailable,
+            ),
             "collection_job_ids": [state["job_id"]],
             "content_sha256": content_sha,
             "integrity_status": "VERIFIED",
@@ -697,10 +775,10 @@ class LiveAcquisitionService:
                 files[f"{category}.csv"] = self._report_csv(state, category)
         retention = [
             (key, value) for key, value in state["reports"].items()
-            if key.startswith("retention:") and value.get("status") == "COMPLETED"
+            if key.startswith("retention:")
         ]
         for key, value in retention:
-            files[f"retention/{key.split(':', 1)[1]}.csv"] = self._rows_csv(value.get("rows", []))
+            files[f"retention/{key.split(':', 1)[1]}.csv"] = self._retention_csv(value)
         return files
 
     def _videos_csv(self, state: dict[str, Any]) -> bytes:
@@ -746,16 +824,57 @@ class LiveAcquisitionService:
         writer.writerows({key: row.get(key, "") for key in columns} for row in rows)
         return stream.getvalue().encode("utf-8")
 
+    @classmethod
+    def _retention_csv(cls, report: dict[str, Any]) -> bytes:
+        rows = report.get("rows", [])
+        if rows:
+            return cls._rows_csv(rows)
+        status = report.get("status", "UNAVAILABLE")
+        return f"row_status\n{status}\n".encode("utf-8")
+
     def _missing_csv(self, state: dict[str, Any]) -> bytes:
         rows = []
         for category, report in state["reports"].items():
             if report.get("status") != "COMPLETED":
                 rows.append({
-                    "category": category,
+                    "category": "retention" if category.startswith("retention:") else category,
                     "status": "UNSUPPORTED" if report.get("status") == "UNSUPPORTED" else "UNAVAILABLE",
-                    "reason": "Not returned by the authorized official report.",
+                    "video_id": report.get("video_id", ""),
+                    "reason": self._retention_reason(report) if category.startswith("retention:") else "Not returned by the authorized official report.",
                 })
-        return csv_bytes(tuple(rows), ["category", "status", "reason"]) if rows else b"category,status,reason\n"
+        return csv_bytes(tuple(rows), ["category", "status", "video_id", "reason"]) if rows else b"category,status,video_id,reason\n"
+
+    def _missing_manifest_entries(
+        self,
+        state: dict[str, Any],
+        unsupported: list[str],
+        unavailable: list[str],
+    ) -> list[dict[str, str]]:
+        entries = []
+        if "retention" in unsupported or "retention" in unavailable:
+            summary = self._retention_summary(state)
+            for report in summary["reports"]:
+                if report.get("status") != "COMPLETED":
+                    entries.append({
+                        "category": "retention",
+                        "status": "UNSUPPORTED" if report.get("status") == "UNSUPPORTED" else "UNAVAILABLE",
+                        "reason": self._retention_reason(report),
+                    })
+            if not summary["reports"]:
+                entries.append({
+                    "category": "retention",
+                    "status": "UNAVAILABLE",
+                    "reason": "NOT_REQUESTED (no eligible videos selected)",
+                })
+        for category in unsupported + unavailable:
+            if category == "retention":
+                continue
+            entries.append({
+                "category": category,
+                "status": "UNSUPPORTED" if category in unsupported else "UNAVAILABLE",
+                "reason": "Not returned by the authorized official report.",
+            })
+        return entries
 
     @staticmethod
     def _job_result(state: dict[str, Any], manifest: dict[str, Any] | None) -> dict[str, Any]:

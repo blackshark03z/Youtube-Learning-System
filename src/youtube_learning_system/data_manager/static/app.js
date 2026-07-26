@@ -170,6 +170,14 @@ document.addEventListener("click", async (event) => {
       const detail = await api(`/api/datasets/${encodeURIComponent(detailButton.dataset.viewDataset)}`);
       const manifest = detail.manifest;
       const coverage = detail.coverage;
+      const partialNotes = coverage.partial_collections || [];
+      const retentionSummaryIncluded = partialNotes.some((item) => item.category === "retention");
+      const collectionNotes = [
+        ...partialNotes.map((item) => `${item.category}: ${item.reason}`),
+        ...(coverage.warnings || []).filter(
+          (item) => item.startsWith("retention attempts:") && !retentionSummaryIncluded,
+        ),
+      ];
       byId("dataset-detail").innerHTML = `<h2>Dataset detail</h2><dl class="detail-grid">
         <div><dt>Channel</dt><dd>${escapeHtml(channelName(manifest.included_channels[0].studio_channel_id))}</dd></div>
         <div><dt>Rows</dt><dd>${manifest.row_count}</dd></div>
@@ -177,6 +185,7 @@ document.addEventListener("click", async (event) => {
         <div><dt>Coverage</dt><dd>${escapeHtml(coverage.collected_data_categories.join(", ") || "Identity only")}</dd></div>
         <div><dt>Unavailable</dt><dd>${escapeHtml(coverage.unavailable_data_categories.join(", ") || "None")}</dd></div>
         <div><dt>Unsupported</dt><dd>${escapeHtml(coverage.unsupported_data_categories.join(", ") || "None")}</dd></div>
+        <div><dt>Collection notes</dt><dd>${escapeHtml(collectionNotes.join(" | ") || "None")}</dd></div>
         <div><dt>Videos</dt><dd>${coverage.channel_coverage[0]?.video_count ?? 0}</dd></div>
         <div><dt>Freshness</dt><dd>${escapeHtml(coverage.freshness_status)}</dd></div>
         <div><dt>Integrity</dt><dd>${escapeHtml(manifest.integrity_status)}</dd></div>

@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from youtube_learning_system.data_manager import DataManagerService
+from youtube_learning_system.data_manager.server import LearningDataManagerServer
 from youtube_learning_system.data_manager.live.oauth import OAuthService
 from youtube_learning_system.data_manager.live.provider import (
     GoogleYouTubeProvider,
@@ -140,6 +142,36 @@ class FakeProvider:
         }
 
 
+class RetentionProvider(FakeProvider):
+    def __init__(self, outcomes: dict[str, str]):
+        super().__init__()
+        self.outcomes = outcomes
+
+    def analytics_report(self, params):
+        if params["dimensions"] != "elapsedVideoTimeRatio":
+            return super().analytics_report(params)
+        self.calls.append(("analytics_report", dict(params)))
+        video_id = params["filters"].split("==", 1)[1]
+        outcome = self.outcomes.get(video_id, "COLLECTED")
+        if outcome == "UNSUPPORTED":
+            raise ProviderError("retention unsupported", 400, unsupported=True)
+        if outcome == "FAILED":
+            raise ProviderError("retention temporarily unavailable", 503, retryable=True)
+        headers = [
+            {"name": "elapsedVideoTimeRatio"},
+            {"name": "audienceWatchRatio"},
+            {"name": "relativeRetentionPerformance"},
+            {"name": "startedWatching"},
+            {"name": "stoppedWatching"},
+            {"name": "totalSegmentImpressions"},
+        ]
+        if outcome == "EMPTY":
+            return {"columnHeaders": headers, "rows": []}
+        if outcome == "ZERO_VALUES":
+            return {"columnHeaders": headers, "rows": [[0.0, 0.0, 0.0, 0, 0, 0]]}
+        return {"columnHeaders": headers, "rows": [[0.5, 0.75, 0.6, 10, 5, 15]]}
+
+
 def oauth_service(tmp_path: Path):
     transport = FakeOAuthTransport()
     opened: list[str] = []
@@ -194,6 +226,42 @@ def connected_oauth(tmp_path: Path):
     assert "credential_reference" not in public_record
     assert "ACCESS_TOKEN_SECRET" not in json.dumps(public_record)
     return oauth, transport, opened, connection_id
+
+
+def collect_retention_case(
+    tmp_path: Path,
+    outcomes: dict[str, str],
+    retention_video_limit: int | None = None,
+):
+    manager = DataManagerService(tmp_path / "runtime", now=lambda: NOW)
+    oauth, _, _, connection_id = connected_oauth(tmp_path)
+    provider = RetentionProvider(outcomes)
+    live = LiveAcquisitionService(
+        manager,
+        oauth,
+        lambda _: provider,
+        now=lambda: NOW,
+        sleep=lambda _: None,
+    )
+    live.discover_channels(connection_id)
+    registered = live.register_discovered_channels(connection_id, ["UC_ALPHA"])
+    studio_channel_id = registered[0]["channel"]["studio_channel_id"]
+    result = live.collect(
+        connection_id,
+        studio_channel_id,
+        "2026-07-24",
+        "2026-07-25",
+        ["retention"],
+        request_budget=50,
+        retention_video_limit=(
+            len(outcomes) if retention_video_limit is None else retention_video_limit
+        ),
+    )
+    detail = manager.dataset_detail(result["dataset"]["dataset_id"])
+    dataset_dir = (
+        manager.root / "datasets" / result["dataset"]["dataset_id"].replace(":", "_")
+    )
+    return manager, provider, live, result, detail, dataset_dir
 
 
 def test_oauth_pkce_state_timeout_cancel_secure_reference_and_revoke(tmp_path: Path) -> None:
@@ -264,6 +332,267 @@ def test_live_discovery_collection_partial_coverage_checkpoint_retry_and_export(
         manifest = json.loads(archive.read("manifest.json"))
         manager.contracts.validate("export_manifest", manifest)
     assert any(name == "video_details" for name, _ in provider.calls)
+
+
+def test_empty_retention_response_is_unavailable_and_traceable(tmp_path: Path) -> None:
+    manager, _, live, result, detail, dataset_dir = collect_retention_case(
+        tmp_path, {"alpha_v1": "EMPTY"},
+    )
+
+    status = live.job_status(result["job_id"])
+    assert status["reports"]["retention:alpha_v1"] == {
+        "status": "UNAVAILABLE",
+        "row_count": 0,
+    }
+    assert detail["coverage"]["collected_data_categories"] == []
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    availability = detail["coverage"]["metric_availability"][0]
+    assert availability == {
+        "category": "retention",
+        "status": "UNAVAILABLE",
+        "zero_value_count": 0,
+    }
+    assert detail["manifest"]["row_count"] == 0
+    assert detail["manifest"]["missing_data"] == [{
+        "category": "retention",
+        "status": "UNAVAILABLE",
+        "reason": "EMPTY_OFFICIAL_RESPONSE (video_id=alpha_v1)",
+    }]
+
+    missing_rows = list(csv.DictReader(
+        io.StringIO((dataset_dir / "normalized" / "missing_data.csv").read_text(encoding="utf-8"))
+    ))
+    assert missing_rows == [{
+        "category": "retention",
+        "status": "UNAVAILABLE",
+        "video_id": "alpha_v1",
+        "reason": "EMPTY_OFFICIAL_RESPONSE (video_id=alpha_v1)",
+    }]
+    assert (
+        dataset_dir / "normalized" / "retention" / "alpha_v1.csv"
+    ).read_text(encoding="utf-8") == "row_status\nUNAVAILABLE\n"
+    manager.contracts.validate("coverage_report", detail["coverage"])
+    manager.contracts.validate("dataset_manifest", detail["manifest"])
+
+
+def test_multiple_empty_retention_responses_make_category_unavailable(tmp_path: Path) -> None:
+    _, _, _, _, detail, _ = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "EMPTY", "alpha_v2": "EMPTY"},
+    )
+
+    assert detail["coverage"]["collected_data_categories"] == []
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    assert len(detail["manifest"]["missing_data"]) == 2
+    summary = next(
+        item for item in detail["coverage"]["warnings"]
+        if item.startswith("retention attempts:")
+    )
+    assert "attempted=2" in summary
+    assert "collected=0" in summary
+    assert "unavailable=2" in summary
+    assert "video_ids=alpha_v1,alpha_v2" in summary
+
+
+def test_empty_retention_is_owner_readable_offline_on_desktop_and_mobile(tmp_path: Path) -> None:
+    browser_api = pytest.importorskip("playwright.sync_api")
+    manager, _, _, _, _, _ = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "EMPTY", "alpha_v2": "EMPTY"},
+    )
+    server = LearningDataManagerServer(("127.0.0.1", 0), manager)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    console_errors: list[str] = []
+    external_requests: list[str] = []
+    try:
+        with browser_api.sync_playwright() as runner:
+            browser = runner.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1600, "height": 900})
+            page.on(
+                "console",
+                lambda message: console_errors.append(message.text)
+                if message.type == "error" else None,
+            )
+            page.on(
+                "request",
+                lambda request: external_requests.append(request.url)
+                if not request.url.startswith(base) else None,
+            )
+            page.goto(base, wait_until="networkidle")
+            page.get_by_role("button", name="Datasets", exact=True).click()
+            page.get_by_role("button", name="View details").click()
+            page.get_by_role("heading", name="Dataset detail").wait_for()
+            assert page.get_by_text("retention", exact=True).is_visible()
+            notes = page.locator("#dataset-detail").get_by_text(
+                "retention attempts:", exact=False,
+            ).text_content()
+            assert "attempted=2" in notes
+            assert "collected=0" in notes
+            assert "unavailable=2" in notes
+            assert page.evaluate(
+                "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+            )
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.locator("#dataset-detail").is_visible()
+            assert page.evaluate(
+                "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+            )
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert console_errors == []
+    assert external_requests == []
+
+
+def test_collected_and_empty_retention_responses_make_category_partial(tmp_path: Path) -> None:
+    _, _, _, _, detail, dataset_dir = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "COLLECTED", "alpha_v2": "EMPTY"},
+    )
+
+    assert detail["coverage"]["collected_data_categories"] == []
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    partial = detail["coverage"]["partial_collections"]
+    assert len(partial) == 1
+    assert partial[0]["category"] == "retention"
+    assert "attempted=2" in partial[0]["reason"]
+    assert "collected=1" in partial[0]["reason"]
+    assert "unavailable=1" in partial[0]["reason"]
+    assert len(detail["manifest"]["missing_data"]) == 1
+    assert (dataset_dir / "normalized" / "retention" / "alpha_v1.csv").is_file()
+    assert (
+        dataset_dir / "normalized" / "retention" / "alpha_v2.csv"
+    ).read_text(encoding="utf-8") == "row_status\nUNAVAILABLE\n"
+
+
+def test_all_collected_retention_responses_make_category_collected(tmp_path: Path) -> None:
+    _, _, _, _, detail, _ = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "COLLECTED", "alpha_v2": "COLLECTED"},
+    )
+
+    assert detail["coverage"]["collected_data_categories"] == ["retention"]
+    assert detail["coverage"]["unavailable_data_categories"] == []
+    assert detail["coverage"]["unsupported_data_categories"] == []
+    assert detail["coverage"]["partial_collections"] == []
+    assert detail["manifest"]["missing_data"] == []
+
+
+def test_unsupported_retention_reports_make_category_unsupported(tmp_path: Path) -> None:
+    _, _, live, result, detail, dataset_dir = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "UNSUPPORTED"},
+    )
+
+    status = live.job_status(result["job_id"])
+    assert status["reports"]["retention:alpha_v1"]["status"] == "UNSUPPORTED"
+    assert detail["coverage"]["unsupported_data_categories"] == ["retention"]
+    assert detail["coverage"]["unavailable_data_categories"] == []
+    assert detail["coverage"]["partial_collections"] == []
+    assert detail["manifest"]["missing_data"] == [{
+        "category": "retention",
+        "status": "UNSUPPORTED",
+        "reason": "UNSUPPORTED_OFFICIAL_REPORT (video_id=alpha_v1)",
+    }]
+    assert (
+        dataset_dir / "normalized" / "retention" / "alpha_v1.csv"
+    ).read_text(encoding="utf-8") == "row_status\nUNSUPPORTED\n"
+
+
+def test_retention_retry_exhaustion_is_failed_and_checkpoint_remains(tmp_path: Path) -> None:
+    manager, _, live, result, detail, dataset_dir = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "FAILED"},
+    )
+
+    status = live.job_status(result["job_id"])
+    assert status["reports"]["retention:alpha_v1"]["status"] == "FAILED"
+    assert status["retry_count"] == 2
+    assert result["status"] == "PARTIAL"
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    assert detail["coverage"]["partial_collections"][0]["category"] == "retention"
+    checkpoint = manager.root / detail["job"]["checkpoint_reference"]
+    assert checkpoint.is_file()
+    checkpoint_payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+    assert checkpoint_payload["reports"]["retention:alpha_v1"]["status"] == "FAILED"
+    assert checkpoint_payload["reports"]["retention:alpha_v1"]["video_id"] == "alpha_v1"
+    assert (
+        dataset_dir / "normalized" / "retention" / "alpha_v1.csv"
+    ).read_text(encoding="utf-8") == "row_status\nFAILED\n"
+
+
+def test_no_eligible_retention_videos_is_not_collected(tmp_path: Path) -> None:
+    _, _, _, _, detail, _ = collect_retention_case(
+        tmp_path,
+        {},
+        retention_video_limit=0,
+    )
+
+    assert detail["coverage"]["collected_data_categories"] == []
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    assert detail["coverage"]["metric_availability"][0]["status"] == "UNAVAILABLE"
+    assert detail["manifest"]["missing_data"] == [{
+        "category": "retention",
+        "status": "UNAVAILABLE",
+        "reason": "NOT_REQUESTED (no eligible videos selected)",
+    }]
+    assert "attempted=0" in detail["coverage"]["warnings"][-1]
+
+
+def test_retention_coverage_manifest_missing_csv_and_export_zip_agree(tmp_path: Path) -> None:
+    manager, _, _, _, detail, dataset_dir = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "EMPTY", "alpha_v2": "EMPTY"},
+    )
+    dataset_id = detail["manifest"]["dataset_id"]
+    export = manager.create_export([dataset_id])
+
+    missing_text = (dataset_dir / "normalized" / "missing_data.csv").read_text(encoding="utf-8")
+    assert missing_text.count("EMPTY_OFFICIAL_RESPONSE") == 2
+    assert detail["coverage"]["unavailable_data_categories"] == ["retention"]
+    assert detail["manifest"]["data_categories"] == ["catalog"]
+    assert len(detail["manifest"]["missing_data"]) == 2
+
+    with __import__("zipfile").ZipFile(export["zip_path"]) as archive:
+        names = archive.namelist()
+        export_coverage = json.loads(archive.read("coverage_report.json"))
+        exported_missing = archive.read("missing_data.csv").decode("utf-8")
+        export_manifest = json.loads(archive.read("manifest.json"))
+        assert export_coverage["reports"][0]["unavailable_data_categories"] == ["retention"]
+        assert exported_missing.count("EMPTY_OFFICIAL_RESPONSE") == 2
+        assert len([name for name in names if name.startswith("retention/")]) == 2
+        assert all(
+            archive.read(name) == b"row_status\nUNAVAILABLE\n"
+            for name in names if name.startswith("retention/")
+        )
+        manager.contracts.validate("export_manifest", export_manifest)
+        payload = b"\n".join(archive.read(name) for name in names)
+        assert b"ACCESS_TOKEN_SECRET" not in payload
+        assert b"REFRESH_TOKEN_SECRET" not in payload
+
+
+def test_valid_zero_retention_values_are_collected_not_unavailable(tmp_path: Path) -> None:
+    _, _, _, _, detail, dataset_dir = collect_retention_case(
+        tmp_path,
+        {"alpha_v1": "ZERO_VALUES"},
+    )
+
+    assert detail["coverage"]["collected_data_categories"] == ["retention"]
+    assert detail["coverage"]["unavailable_data_categories"] == []
+    assert detail["manifest"]["missing_data"] == []
+    retention_text = (
+        dataset_dir / "normalized" / "retention" / "alpha_v1.csv"
+    ).read_text(encoding="utf-8")
+    assert "UNAVAILABLE" not in retention_text
+    rows = list(csv.DictReader(io.StringIO(retention_text)))
+    assert len(rows) == 1
+    assert rows[0]["audienceWatchRatio"] == "0.0"
+    assert rows[0]["startedWatching"] == "0"
 
 
 def test_budget_stop_resume_and_incremental_parent_lineage(tmp_path: Path) -> None:
