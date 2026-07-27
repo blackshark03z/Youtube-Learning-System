@@ -106,6 +106,14 @@ provider retries, and validation rejections without storing credentials or
 authorization headers. Historical jobs keep their original aggregate counters
 and mark the newer split-counter history as incomplete.
 
+Reporting CSV calendar dates accept only the official compact `YYYYMMDD` form
+or the existing ISO `YYYY-MM-DD` form, normalize to ISO for metadata, and keep
+the official raw bytes unchanged. Calendar dates are validated against
+`startTime` inclusively and `endTime` exclusively; timestamp parsing remains a
+separate strict boundary. A complete, checksum-verified quarantine response can
+be replayed through the same publication pipeline without OAuth, provider, or
+network access while retaining its original rejection record.
+
 ## Accepted Input
 
 Daily-metrics CSV requires:

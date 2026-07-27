@@ -12,7 +12,8 @@ import time
 import urllib.parse
 import zlib
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date as calendar_date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -48,6 +49,8 @@ class ReportDownload:
     token_refresh_requests: int = 0
     auth_refresh_replays: int = 0
     provider_retries: int = 0
+    logical_download_operations: int = 1
+    offline_quarantine_replay: bool = False
 
 
 class ReportValidationError(ValueError):
@@ -62,6 +65,30 @@ class ReportingTransportError(ProviderError):
         super().__init__(summary, status=status)
         self.code = code
         self.summary = summary
+
+
+def _normalize_reporting_calendar_date(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ReportValidationError(
+            "INVALID_DATE_VALUE",
+            "The CSV contains an invalid reporting date.",
+        )
+    if re.fullmatch(r"[0-9]{8}", value):
+        year, month, day = int(value[:4]), int(value[4:6]), int(value[6:8])
+    elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        year, month, day = int(value[:4]), int(value[5:7]), int(value[8:10])
+    else:
+        raise ReportValidationError(
+            "INVALID_DATE_VALUE",
+            "The CSV contains an invalid reporting date.",
+        )
+    try:
+        return calendar_date(year, month, day).isoformat()
+    except ValueError as error:
+        raise ReportValidationError(
+            "INVALID_DATE_VALUE",
+            "The CSV contains an invalid reporting date.",
+        ) from error
 
 
 class ReportingProvider(Protocol):
@@ -696,6 +723,145 @@ class ReportingService:
         result["downloaded_in_this_action"] = completed
         return result
 
+    def replay_quarantined_response(
+        self,
+        reporting_job_id: str,
+        remote_report_id: str,
+        rejection_id: str,
+    ) -> dict[str, Any]:
+        state_path, state = self._load_state(reporting_job_id)
+        report = next(
+            (
+                item
+                for item in state["reports"]
+                if item["remote_report_id"] == remote_report_id
+            ),
+            None,
+        )
+        if report is None:
+            raise ValueError("Reporting report was not found")
+        linked_rejections = set(report.get("rejection_ids", []))
+        latest = report.get("latest_rejection")
+        if isinstance(latest, dict):
+            linked_rejections.add(str(latest.get("rejection_id", "")))
+        if rejection_id not in linked_rejections:
+            raise ValueError("Reporting rejection is not linked to the selected report")
+
+        rejection_dir = (
+            self.root
+            / "reporting_rejections"
+            / reporting_job_id.replace(":", "_")
+            / self._portable_id(remote_report_id)
+            / rejection_id.replace(":", "_")
+        )
+        record_path = rejection_dir / "rejection.json"
+        if not record_path.exists():
+            raise ValueError("Reporting rejection record was not found")
+        record = read_json(record_path)
+        expected_lineage = {
+            "reporting_job_id": reporting_job_id,
+            "remote_job_id": state["remote_job_id"],
+            "remote_report_id": remote_report_id,
+            "rejection_id": rejection_id,
+        }
+        if any(record.get(key) != value for key, value in expected_lineage.items()):
+            raise ValueError("Reporting rejection lineage does not match")
+        if record.get("truncated") or (
+            int(record.get("quarantined_byte_size", -1))
+            != int(record.get("response_byte_size", -2))
+        ):
+            raise ValueError("Reporting rejection does not contain a complete response")
+        quarantine_filename = record.get("quarantine_filename")
+        if quarantine_filename != "official_response.bin":
+            raise ValueError("Reporting rejection evidence path is invalid")
+        evidence_path = rejection_dir / quarantine_filename
+        if not evidence_path.is_file():
+            raise ValueError("Reporting rejection evidence was not found")
+        exact_bytes = evidence_path.read_bytes()
+        if len(exact_bytes) != int(record["response_byte_size"]):
+            raise ValueError("Reporting rejection evidence size does not match")
+        source_sha = hashlib.sha256(exact_bytes).hexdigest()
+        if source_sha != record["response_sha256"]:
+            raise ValueError("Reporting rejection evidence checksum does not match")
+
+        expected_dataset_id = stable_id(
+            "reporting_dataset",
+            reporting_job_id,
+            remote_report_id,
+            source_sha,
+        )
+        if report.get("status") == "DOWNLOADED":
+            if report.get("dataset_id") != expected_dataset_id:
+                raise ValueError("Downloaded report lineage does not match replay evidence")
+            dataset_dir = self.root / "datasets" / expected_dataset_id.replace(":", "_")
+            if not dataset_dir.is_dir():
+                raise ValueError("Downloaded report dataset is unavailable")
+            result = self._public_state(state)
+            result["offline_replay"] = {
+                "status": "IDEMPOTENT",
+                "rejection_id": rejection_id,
+                "dataset_id": expected_dataset_id,
+                "external_requests": 0,
+            }
+            return result
+
+        encoding = {
+            "GZIP": "gzip",
+            "DEFLATE": "deflate",
+            "IDENTITY": "identity",
+            "NOT_PROVIDED": None,
+        }.get(record.get("content_encoding_classification"))
+        if record.get("content_encoding_classification") not in {
+            "GZIP",
+            "DEFLATE",
+            "IDENTITY",
+            "NOT_PROVIDED",
+        }:
+            raise ValueError("Reporting rejection encoding is not replayable")
+        download = ReportDownload(
+            exact_response_bytes=exact_bytes,
+            content_type=record.get("safe_content_type"),
+            content_encoding=encoding,
+            protected_http_attempts=0,
+            token_refresh_requests=0,
+            auth_refresh_replays=0,
+            provider_retries=0,
+            logical_download_operations=0,
+            offline_quarantine_replay=True,
+        )
+        report_bytes = self._decode_and_validate_transport(download)
+        dataset = self._publish_report_dataset(
+            state,
+            report,
+            download,
+            report_bytes,
+        )
+        report.update({
+            "status": "DOWNLOADED",
+            "dataset_id": dataset["dataset_id"],
+            "checksum": dataset["source_sha256"],
+            "row_count": dataset["row_count"],
+            "retry_available": False,
+            "failure_summary": None,
+            "failure_reason_code": None,
+        })
+        if dataset["dataset_id"] not in state["dataset_ids"]:
+            state["dataset_ids"].append(dataset["dataset_id"])
+        remaining = [
+            item for item in state["reports"] if item["status"] != "DOWNLOADED"
+        ]
+        state["status"] = "PARTIAL" if remaining else "COMPLETE"
+        state["updated_at"] = self._timestamp()
+        write_json(state_path, state)
+        result = self._public_state(state)
+        result["offline_replay"] = {
+            "status": "PUBLISHED" if not dataset["deduplicated"] else "IDEMPOTENT",
+            "rejection_id": rejection_id,
+            "dataset_id": dataset["dataset_id"],
+            "external_requests": 0,
+        }
+        return result
+
     def stop_polling(self, reporting_job_id: str) -> dict[str, Any]:
         state_path, state = self._load_state(reporting_job_id)
         state["polling_stopped"] = True
@@ -737,6 +903,7 @@ class ReportingService:
                 "REQUIRED_IDENTITY_OR_DATE_FIELD_MISSING",
                 "The CSV does not contain a supported channel identity and date contract.",
             )
+        period_start, period_end_exclusive = self._report_period_bounds(report)
         expected_channel = state["external_youtube_channel_id"]
         dates: list[str] = []
         for row in rows:
@@ -745,15 +912,16 @@ class ReportingService:
                     "CHANNEL_IDENTITY_MISMATCH",
                     "The CSV channel identity does not match the authorized channel.",
                 )
-            date = str(row.get(date_field, ""))
-            try:
-                datetime.strptime(date, "%Y-%m-%d")
-            except ValueError as error:
+            normalized_date = _normalize_reporting_calendar_date(
+                row.get(date_field)
+            )
+            parsed_date = calendar_date.fromisoformat(normalized_date)
+            if not period_start <= parsed_date < period_end_exclusive:
                 raise ReportValidationError(
-                    "INVALID_DATE_VALUE",
-                    "The CSV contains an invalid reporting date.",
-                ) from error
-            dates.append(date)
+                    "DATE_IDENTITY_MISMATCH",
+                    "The CSV reporting date falls outside the official report period.",
+                )
+            dates.append(normalized_date)
         row_count = portable_row_count("report.csv", report_bytes)
         if row_count != len(rows):
             raise ReportValidationError(
@@ -778,8 +946,12 @@ class ReportingService:
                 "row_count": manifest["row_count"],
                 "deduplicated": True,
             }
-        start_date = min(dates) if dates else str(report.get("start_time", ""))[:10]
-        end_date = max(dates) if dates else str(report.get("end_time", ""))[:10]
+        start_date = min(dates) if dates else period_start.isoformat()
+        end_date = (
+            max(dates)
+            if dates
+            else (period_end_exclusive - timedelta(days=1)).isoformat()
+        )
         self._validate_dates(start_date, end_date)
         parent_dataset_id = state["dataset_ids"][-1] if state["dataset_ids"] else None
         timestamp = self._timestamp()
@@ -942,7 +1114,7 @@ class ReportingService:
             "schema_name": "youtube_reporting_execution",
             "schema_version": "1.0.0",
             "source_api": "YOUTUBE_REPORTING_API",
-            "logical_download_operations": 1,
+            "logical_download_operations": download.logical_download_operations,
             "protected_http_attempts": download.protected_http_attempts,
             "token_refresh_requests": download.token_refresh_requests,
             "auth_refresh_replays": download.auth_refresh_replays,
@@ -950,6 +1122,7 @@ class ReportingService:
             "validation_rejections": 0,
             "request_count": download.protected_http_attempts,
             "retry_count": download.provider_retries,
+            "offline_quarantine_replay": download.offline_quarantine_replay,
             "status": "COMPLETED",
             "completed_at": timestamp,
         }
@@ -1353,6 +1526,41 @@ class ReportingService:
         end = datetime.strptime(end_date, "%Y-%m-%d").date()
         if end < start:
             raise ValueError("end date must not precede start date")
+
+    @staticmethod
+    def _report_period_bounds(
+        report: dict[str, Any],
+    ) -> tuple[calendar_date, calendar_date]:
+        values: list[datetime] = []
+        for key in ("start_time", "end_time"):
+            value = report.get(key)
+            if not isinstance(value, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T"
+                r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z",
+                value,
+            ):
+                raise ReportValidationError(
+                    "INVALID_REPORT_PERIOD",
+                    "The official report period metadata is invalid.",
+                )
+            try:
+                values.append(
+                    datetime.fromisoformat(value[:-1] + "+00:00")
+                )
+            except ValueError as error:
+                raise ReportValidationError(
+                    "INVALID_REPORT_PERIOD",
+                    "The official report period metadata is invalid.",
+                ) from error
+        start_timestamp, end_timestamp = values
+        start_date = start_timestamp.date()
+        end_date_exclusive = end_timestamp.date()
+        if end_timestamp <= start_timestamp or end_date_exclusive <= start_date:
+            raise ReportValidationError(
+                "INVALID_REPORT_PERIOD",
+                "The official report period metadata is invalid.",
+            )
+        return start_date, end_date_exclusive
 
     @staticmethod
     def _portable_id(value: str) -> str:

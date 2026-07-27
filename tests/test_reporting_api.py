@@ -21,7 +21,9 @@ from youtube_learning_system.data_manager.live.reporting import (
     GoogleReportingProvider,
     REPORTING_SCOPE,
     ReportDownload,
+    ReportValidationError,
     ReportingService,
+    _normalize_reporting_calendar_date,
 )
 from youtube_learning_system.data_manager.live.secret_store import InMemorySecretStore
 from youtube_learning_system.data_manager.live.service import LiveAcquisitionService
@@ -311,11 +313,14 @@ def report(report_id: str, page: str = "") -> dict:
     }
 
 
-def valid_csv(label: str = "quoted, \"Unicode Việt\"") -> bytes:
+def valid_csv(
+    label: str = "quoted, \"Unicode Việt\"",
+    observed_date: str = "2026-07-25",
+) -> bytes:
     escaped = label.replace('"', '""')
     return (
         "date,channel_id,video_id,views,custom_field\r\n"
-        f"2026-07-25,{CHANNEL_ID},video-1,0,\"{escaped}\"\r\n"
+        f"{observed_date},{CHANNEL_ID},video-1,0,\"{escaped}\"\r\n"
     ).encode("utf-8")
 
 
@@ -383,6 +388,315 @@ def setup_scripted_download(
         sleep=lambda _seconds: None,
     )
     return manager, oauth, service, session, transport, created["reporting_job_id"]
+
+
+def setup_offline_replay(tmp_path: Path):
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    created = create_job(service, studio_channel_id)
+    item = report("offline-replay-report")
+    backend.reports_pages = [{"reports": [item]}]
+    service.refresh_availability(created["reporting_job_id"])
+
+    decoded = valid_csv(
+        "offline-replay",
+        observed_date="20260725",
+    )
+    exact = gzip.compress(decoded)
+    state_path = service._state_path(created["reporting_job_id"])
+    state = read_json(state_path)
+    selected = state["reports"][0]
+    selected["validation_rejection_count"] = 1
+    selected["status"] = "DOWNLOAD_REJECTED_VALIDATION"
+    selected["failure_summary"] = "The CSV contains an invalid reporting date."
+    selected["failure_reason_code"] = "INVALID_DATE_VALUE"
+    selected["retry_available"] = True
+    state["status"] = "PARTIAL"
+    state["validation_rejection_count"] = 1
+    state["validation_rejections"] = 1
+    rejection = service._preserve_rejected_report(
+        state,
+        selected,
+        ReportDownload(
+            exact,
+            content_type="text/csv",
+            content_encoding="gzip",
+        ),
+    )
+    selected["checksum"] = rejection["response_sha256"]
+    selected["rejection_recorded"] = True
+    selected["latest_rejection"] = service._public_rejection(rejection)
+    selected["rejection_ids"] = [rejection["rejection_id"]]
+    write_json(state_path, state)
+    return (
+        manager,
+        backend,
+        service,
+        created["reporting_job_id"],
+        item["id"],
+        rejection,
+        state_path,
+        exact,
+        decoded,
+    )
+
+
+@pytest.mark.parametrize(
+    ("official_value", "normalized"),
+    [
+        ("20260725", "2026-07-25"),
+        ("2026-07-25", "2026-07-25"),
+    ],
+)
+def test_reporting_calendar_date_accepts_only_supported_official_formats(
+    official_value: str,
+    normalized: str,
+) -> None:
+    assert _normalize_reporting_calendar_date(official_value) == normalized
+
+
+@pytest.mark.parametrize(
+    "official_value",
+    [
+        "20261301",
+        "20260230",
+        "2026725",
+        "202607250",
+        "2026O725",
+        "07/25/2026",
+        "2026-7-25",
+        " 20260725",
+        "20260725 ",
+        "20260725Z",
+        "+20260725",
+        "20260725.0",
+    ],
+)
+def test_reporting_calendar_date_rejects_invalid_or_ambiguous_values(
+    official_value: str,
+) -> None:
+    with pytest.raises(ReportValidationError) as raised:
+        _normalize_reporting_calendar_date(official_value)
+    assert raised.value.code == "INVALID_DATE_VALUE"
+
+
+def test_compact_row_dates_are_normalized_for_coverage_without_raw_rewrite(
+    tmp_path: Path,
+) -> None:
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    item = report("compact-range-report")
+    item["startTime"] = "2026-07-24T07:00:00Z"
+    item["endTime"] = "2026-07-26T07:00:00Z"
+    payload = (
+        "date,channel_id,video_id,views\r\n"
+        f"20260724,{CHANNEL_ID},video-1,0\r\n"
+        f"20260725,{CHANNEL_ID},video-2,0\r\n"
+    ).encode()
+    backend.reports_pages = [{"reports": [item]}]
+    backend.downloads[item["downloadUrl"]] = payload
+    service.refresh_availability(job["reporting_job_id"])
+
+    result = service.download_available(job["reporting_job_id"])
+    detail = manager.dataset_detail(result["dataset_ids"][0])
+    dataset_root = (
+        manager.root
+        / "datasets"
+        / result["dataset_ids"][0].replace(":", "_")
+    )
+
+    assert detail["manifest"]["row_count"] == 2
+    assert detail["manifest"]["data_date_range"] == {
+        "start_date": "2026-07-24",
+        "end_date": "2026-07-25",
+    }
+    assert detail["source_descriptor"]["official_start_date"] == "2026-07-24"
+    assert detail["source_descriptor"]["official_end_date"] == "2026-07-25"
+    assert (dataset_root / "raw" / "official_report.csv").read_bytes() == payload
+
+
+def test_reporting_row_date_uses_inclusive_start_and_exclusive_end(
+    tmp_path: Path,
+) -> None:
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    item = report("outside-period-report")
+    backend.reports_pages = [{"reports": [item]}]
+    backend.downloads[item["downloadUrl"]] = valid_csv(
+        "exclusive-end",
+        observed_date="20260726",
+    )
+    service.refresh_availability(job["reporting_job_id"])
+
+    result = service.download_available(job["reporting_job_id"])
+
+    assert result["reports"][0]["failure_reason_code"] == "DATE_IDENTITY_MISMATCH"
+    assert result["reports_downloaded"] == 0
+    assert manager.list_datasets() == []
+
+
+def test_invalid_report_timestamp_is_distinct_from_invalid_row_date(
+    tmp_path: Path,
+) -> None:
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    item = report("invalid-period-report")
+    item["startTime"] = "20260725"
+    backend.reports_pages = [{"reports": [item]}]
+    backend.downloads[item["downloadUrl"]] = valid_csv(
+        "valid-row",
+        observed_date="20260725",
+    )
+    service.refresh_availability(job["reporting_job_id"])
+
+    result = service.download_available(job["reporting_job_id"])
+
+    assert result["reports"][0]["failure_reason_code"] == "INVALID_REPORT_PERIOD"
+    assert result["reports_downloaded"] == 0
+    assert manager.list_datasets() == []
+
+
+def test_empty_valid_reporting_csv_uses_metadata_calendar_coverage(
+    tmp_path: Path,
+) -> None:
+    manager, _, backend, service, studio_channel_id = setup_reporting(tmp_path)
+    job = create_job(service, studio_channel_id)
+    item = report("empty-report")
+    backend.reports_pages = [{"reports": [item]}]
+    backend.downloads[item["downloadUrl"]] = b"date,channel_id,video_id,views\r\n"
+    service.refresh_availability(job["reporting_job_id"])
+
+    result = service.download_available(job["reporting_job_id"])
+    detail = manager.dataset_detail(result["dataset_ids"][0])
+
+    assert detail["manifest"]["row_count"] == 0
+    assert detail["manifest"]["completeness_status"] == "EMPTY"
+    assert detail["manifest"]["data_date_range"] == {
+        "start_date": "2026-07-25",
+        "end_date": "2026-07-25",
+    }
+
+
+def test_offline_quarantine_replay_is_network_free_atomic_and_idempotent(
+    tmp_path: Path,
+) -> None:
+    (
+        manager,
+        backend,
+        service,
+        job_id,
+        report_id,
+        rejection,
+        state_path,
+        exact,
+        decoded,
+    ) = setup_offline_replay(tmp_path)
+    rejection_dir = next(
+        manager.root.glob(
+            "reporting_rejections/**/"
+            + rejection["rejection_id"].replace(":", "_")
+        )
+    )
+    rejection_before = {
+        path.name: path.read_bytes()
+        for path in rejection_dir.iterdir()
+        if path.is_file()
+    }
+    calls_before = list(backend.calls)
+
+    first = service.replay_quarantined_response(
+        job_id,
+        report_id,
+        rejection["rejection_id"],
+    )
+    dataset_id = first["offline_replay"]["dataset_id"]
+    dataset_root = manager.root / "datasets" / dataset_id.replace(":", "_")
+    dataset_before = {
+        path.relative_to(dataset_root): path.read_bytes()
+        for path in dataset_root.rglob("*")
+        if path.is_file()
+    }
+    state_before_retry = state_path.read_bytes()
+    retry = service.replay_quarantined_response(
+        job_id,
+        report_id,
+        rejection["rejection_id"],
+    )
+    dataset_after = {
+        path.relative_to(dataset_root): path.read_bytes()
+        for path in dataset_root.rglob("*")
+        if path.is_file()
+    }
+    rejection_after = {
+        path.name: path.read_bytes()
+        for path in rejection_dir.iterdir()
+        if path.is_file()
+    }
+    detail = manager.dataset_detail(dataset_id)
+    execution = read_json(dataset_root / "reporting_execution.json")
+
+    assert first["offline_replay"]["status"] == "PUBLISHED"
+    assert retry["offline_replay"]["status"] == "IDEMPOTENT"
+    assert first["reports_downloaded"] == 1
+    assert first["reports"][0]["latest_rejection"]["rejection_id"] == rejection["rejection_id"]
+    assert first["reports"][0]["retry_available"] is False
+    assert retry["dataset_ids"] == [dataset_id]
+    assert state_path.read_bytes() == state_before_retry
+    assert dataset_before == dataset_after
+    assert rejection_before == rejection_after
+    assert backend.calls == calls_before
+    assert detail["manifest"]["row_count"] == 1
+    assert detail["manifest"]["content_sha256"] == hashlib.sha256(exact).hexdigest()
+    assert detail["source_descriptor"]["byte_size"] == len(exact)
+    assert detail["source_descriptor"]["logical_row_count"] == 1
+    assert detail["source_descriptor"]["official_start_date"] == "2026-07-25"
+    assert detail["source_descriptor"]["official_end_date"] == "2026-07-25"
+    assert (dataset_root / "raw" / "official_response.bin").read_bytes() == exact
+    assert (dataset_root / "raw" / "official_report.csv").read_bytes() == decoded
+    assert execution["logical_download_operations"] == 0
+    assert execution["protected_http_attempts"] == 0
+    assert execution["offline_quarantine_replay"] is True
+
+
+def test_offline_replay_dataset_exports_with_valid_rows_and_checksums(
+    tmp_path: Path,
+) -> None:
+    (
+        manager,
+        _,
+        service,
+        job_id,
+        report_id,
+        rejection,
+        _,
+        _,
+        _,
+    ) = setup_offline_replay(tmp_path)
+    replay = service.replay_quarantined_response(
+        job_id,
+        report_id,
+        rejection["rejection_id"],
+    )
+
+    exported = manager.create_export([replay["offline_replay"]["dataset_id"]])
+    with zipfile.ZipFile(exported["zip_path"]) as archive:
+        names = archive.namelist()
+        checksum_lines = archive.read("checksums.sha256").decode().splitlines()
+        checksums = {
+            name: digest
+            for digest, name in (line.split("  ", 1) for line in checksum_lines)
+        }
+        for name, expected in checksums.items():
+            assert hashlib.sha256(archive.read(name)).hexdigest() == expected
+        manifest = json.loads(archive.read("manifest.json"))
+        bulk_name = next(
+            name for name in names if name.startswith("bulk_reports/")
+        )
+        descriptor = next(
+            item for item in manifest["files"] if item["storage_location"] == bulk_name
+        )
+        assert len(names) == len(set(names))
+        assert descriptor["row_count"] == 1
+        assert manifest["no_secrets"] is True
 
 
 def test_google_adapter_preserves_exact_wire_bytes_and_safe_transport_metadata() -> None:
@@ -829,7 +1143,10 @@ def test_paginated_report_download_creates_valid_immutable_dataset(tmp_path: Pat
         {"reports": [two]},
     ]
     backend.downloads[one["downloadUrl"]] = valid_csv()
-    backend.downloads[two["downloadUrl"]] = valid_csv("second")
+    backend.downloads[two["downloadUrl"]] = valid_csv(
+        "second",
+        observed_date="2026-07-24",
+    )
     refreshed = service.refresh_availability(job["reporting_job_id"])
     assert refreshed["status"] == "REPORT_AVAILABLE"
     assert refreshed["reports_available"] == 2
@@ -854,7 +1171,14 @@ def test_incremental_parent_lineage_and_duplicate_report_idempotency(tmp_path: P
     reports = [report("report-one"), report("report-two")]
     backend.reports_pages = [{"reports": reports}]
     for item in reports:
-        backend.downloads[item["downloadUrl"]] = valid_csv(item["id"])
+        backend.downloads[item["downloadUrl"]] = valid_csv(
+            item["id"],
+            observed_date=(
+                "2026-07-24"
+                if item["id"] == "report-two"
+                else "2026-07-25"
+            ),
+        )
     service.refresh_availability(job["reporting_job_id"])
     first = service.download_available(job["reporting_job_id"], max_reports=1)
     second = service.download_available(job["reporting_job_id"], max_reports=1)
