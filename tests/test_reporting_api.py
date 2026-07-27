@@ -1461,6 +1461,25 @@ def test_milestone_2_manual_targeted_and_bulk_coexist_in_one_secret_free_export(
         ["daily_metrics"],
         request_budget=10,
     )["dataset"]["dataset_id"]
+    selected_ids = {manual_id, targeted_id, bulk_id}
+    for dataset_id in selected_ids:
+        detail = manager.dataset_detail(dataset_id)
+        assert detail["manifest"]["data_status"] == "ACTIVE"
+        assert detail["manifest"]["integrity_status"] == "VERIFIED"
+        assert detail["coverage"]["dataset_id"] == dataset_id
+        dataset_root = manager.root / "datasets" / dataset_id.replace(":", "_")
+        assert (dataset_root / "normalized" / "missing_data.csv").is_file()
+    history = manager.list_collection_jobs()
+    assert {item["collection_type"] for item in history} >= {
+        "MANUAL_IMPORT",
+        "LIVE",
+        "REPORTING_API",
+    }
+    assert selected_ids <= {
+        item["result_dataset"]["dataset_id"]
+        for item in history
+        if item["result_dataset"]["dataset_id"]
+    }
     exported = manager.create_export([manual_id, targeted_id, bulk_id])
     with zipfile.ZipFile(exported["zip_path"]) as archive:
         names = archive.namelist()
@@ -1468,6 +1487,10 @@ def test_milestone_2_manual_targeted_and_bulk_coexist_in_one_secret_free_export(
         assert len(bulk_names) == 1
         assert b"custom raw field" in archive.read(bulk_names[0])
         source_index = json.loads(archive.read("source_api_index.json"))
+        manifest = json.loads(archive.read("manifest.json"))
+        assert {
+            item["dataset_id"] for item in manifest["source_datasets"]
+        } == selected_ids
         assert {
             source_api
             for item in source_index["sources"]

@@ -1,6 +1,6 @@
 # Owned Channel Data Manager
 
-Status: `REPORTING_API_BULK_IMPLEMENTED_LIVE_DOWNLOAD_VALIDATION_PENDING`
+Status: `MILESTONE_2_COMPLETE`
 
 The Learning-owned data manager provides three bounded owner flows:
 
@@ -113,6 +113,14 @@ the official raw bytes unchanged. Calendar dates are validated against
 separate strict boundary. A complete, checksum-verified quarantine response can
 be replayed through the same publication pipeline without OAuth, provider, or
 network access while retaining its original rejection record.
+
+Milestone 2 acceptance covers manual import, targeted live acquisition,
+retention availability semantics, owner-triggered Reporting job/download flow,
+offline replay of a preserved response, immutable dataset publication,
+collection history, coverage, and selected-dataset export. The accepted live
+Reporting dataset is `reporting_dataset:5c753148072a884c3d9b`; its preserved
+source response SHA-256 is
+`93677f5d8b4d2f7f3b2c2127635f4de22fcb8d5cc5ed01a25f02c97bc836c207`.
 
 ## Accepted Input
 
